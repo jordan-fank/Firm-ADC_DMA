@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Origtech 设备总管理</title>
+  <link rel="icon" type="image/png" href="/assets/origtech-logo.png">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至主要内容</a>
+
+  <header class="brand-header">
+    <div class="brand-header__inner">
+      <a class="brand" href="#overview" aria-label="Origtech 设备总管理首页">
+        <img src="/assets/origtech-logo.png" alt="Origtech" width="670" height="182">
+      </a>
+      <span class="brand-separator" aria-hidden="true"></span>
+      <div class="product-identity">
+        <strong>设备总管理</strong>
+        <span>DEVICE OPERATIONS CENTER</span>
+      </div>
+      <div class="header-actions">
+        <div class="data-state" aria-live="polite">
+          <span class="data-state__line"><i id="connectionDot" class="status-dot is-loading"></i><span id="dataStatus">正在连接服务</span></span>
+          <small id="lastRefresh">等待首次数据同步</small>
+        </div>
+        <button id="refreshButton" class="button button--primary" type="button">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>
+          <span>立即刷新</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="main-nav" aria-label="页面导航">
+    <div class="main-nav__inner">
+      <a class="nav-link is-active" href="#overview">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        运行总览
+      </a>
+      <a class="nav-link" href="#devices">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h4"/></svg>
+        设备台账 <span id="navDeviceCount" class="nav-count">0</span>
+      </a>
+      <a class="nav-link" href="#activity">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>
+        上报动态
+      </a>
+      <span class="nav-mode"><i></i> YB4G · 只读监测</span>
+    </div>
+  </nav>
+
+  <main id="main" class="page-shell">
+    <section id="overview" class="page-intro" aria-labelledby="pageTitle">
+      <div>
+        <p class="eyebrow"><span>01</span> FLEET OVERVIEW</p>
+        <h1 id="pageTitle">设备运行总览</h1>
+        <p>集中查看测量设备的上报状态、仪器数据与最近有效定位。</p>
+      </div>
+      <div class="readonly-badge">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6l-8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg>
+        <div><strong>安全只读模式</strong><span>不下发控制命令</span></div>
+      </div>
+    </section>
+
+    <div id="globalError" class="notice notice--error" role="alert" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>
+      <span id="globalErrorText"></span>
+    </div>
+
+    <section class="metric-band" aria-label="设备状态统计">
+      <article class="metric metric--blue">
+        <div class="metric__label">设备总数 <span>REGISTERED</span></div>
+        <div class="metric__value"><strong id="metricTotal">—</strong><small>台</small></div>
+        <p>按设备标识自动归档</p>
+        <svg class="metric__icon" viewBox="0 0 48 48" aria-hidden="true"><rect x="9" y="6" width="30" height="36" rx="3"/><path d="M16 15h16M16 23h16M16 31h9"/></svg>
+      </article>
+      <article class="metric metric--green">
+        <div class="metric__label">近期活跃 <span>ACTIVE</span></div>
+        <div class="metric__value"><strong id="metricActive">—</strong><small>台</small></div>
+        <p id="activeThresholdText">近 10 分钟有数据上报</p>
+        <svg class="metric__icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M5 25h8l4-14 9 28 5-14h12"/></svg>
+      </article>
+      <article class="metric metric--amber">
+        <div class="metric__label">超时未上报 <span>TIMED OUT</span></div>
+        <div class="metric__value"><strong id="metricTimedOut">—</strong><small>台</small></div>
+        <p>需要关注数据链路</p>
+        <svg class="metric__icon" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="17"/><path d="M24 13v12l8 5"/></svg>
+      </article>
+      <article class="metric metric--slate">
+        <div class="metric__label">有有效定位 <span>LOCATED</span></div>
+        <div class="metric__value"><strong id="metricLocated">—</strong><small>台</small></div>
+        <p>保留最近一次有效坐标</p>
+        <svg class="metric__icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M38 20c0 11-14 23-14 23S10 31 10 20a14 14 0 1 1 28 0Z"/><circle cx="24" cy="20" r="5"/></svg>
+      </article>
+    </section>
+
+    <div class="overview-grid">
+      <section id="devices" class="panel devices-panel" aria-labelledby="devicesTitle">
+        <header class="panel-header">
+          <div>
+            <p class="section-index">02 / DEVICE REGISTRY</p>
+            <h2 id="devicesTitle">设备台账</h2>
+            <p>定位与仪器状态按设备分别保留，不互相覆盖。</p>
+          </div>
+          <span class="panel-tag">实时数据</span>
+        </header>
+
+        <div class="device-toolbar">
+          <label class="search-field" for="deviceSearch">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+            <input id="deviceSearch" type="search" placeholder="搜索设备名称、设备 ID 或 IMEI" autocomplete="off">
+          </label>
+          <label class="select-field" for="activityFilter">
+            <span class="sr-only">按活跃状态筛选</span>
+            <select id="activityFilter">
+              <option value="all">全部状态</option>
+              <option value="active">近期活跃</option>
+              <option value="timed_out">超时未上报</option>
+            </select>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5"/></svg>
+          </label>
+          <button id="clearFilters" class="button button--ghost" type="button" hidden>清除筛选</button>
+        </div>
+
+        <div class="device-table-wrap">
+          <table class="device-table">
+            <thead><tr>
+              <th>设备</th><th>状态</th><th>最近上报</th><th>仪器状态</th><th>最近有效定位</th><th>最后消息</th><th><span class="sr-only">操作</span></th>
+            </tr></thead>
+            <tbody id="deviceRows"></tbody>
+          </table>
+        </div>
+        <div id="deviceCards" class="device-cards"></div>
+        <div id="deviceEmpty" class="empty-state" hidden>
+          <div class="empty-state__mark">YB</div>
+          <h3 id="deviceEmptyTitle">暂无设备数据</h3>
+          <p id="deviceEmptyText">收到包含设备标识的有效上报后，设备会自动出现在这里。</p>
+        </div>
+        <footer class="panel-footer">
+          <span id="deviceResultCount">正在读取设备…</span>
+          <span>按最近上报时间排序</span>
+        </footer>
+      </section>
+
+      <aside id="activity" class="panel activity-panel" aria-labelledby="activityTitle">
+        <header class="panel-header panel-header--compact">
+          <div>
+            <p class="section-index">03 / LIVE FEED</p>
+            <h2 id="activityTitle">最近动态</h2>
+          </div>
+          <span class="feed-indicator"><i></i> LIVE</span>
+        </header>
+        <ol id="activityList" class="activity-list"></ol>
+        <div id="activityEmpty" class="empty-state empty-state--small">
+          <p>暂无上报动态</p>
+        </div>
+        <footer class="panel-footer"><span>最近 30 条</span><span>服务端最多保留 500 条</span></footer>
+      </aside>
+    </div>
+
+    <section class="data-notes" aria-label="数据说明">
+      <div><span>01</span><p><strong>活跃判定</strong>近 10 分钟有数据到达服务器，不代表 TCP 连接仍在线。</p></div>
+      <div><span>02</span><p><strong>定位口径</strong>展示最近有效 WGS-84 坐标，LBS 精度仅供现场参考。</p></div>
+      <div><span>03</span><p><strong>数据边界</strong>首次升级仅能从现有历史尽量恢复设备，不补造缺失记录。</p></div>
+    </section>
+  </main>
+
+  <footer class="page-footer">
+    <span>Origtech · 工业设备运行监测</span>
+    <span>YB4G DATA SERVICES / V2.0</span>
+  </footer>
+
+  <dialog id="deviceDialog" class="device-dialog" aria-labelledby="detailName">
+    <div class="drawer-shell">
+      <header class="drawer-header">
+        <div>
+          <p class="eyebrow eyebrow--light"><span>DEVICE</span> PROFILE</p>
+          <h2 id="detailName">设备详情</h2>
+          <p id="detailIdentity">正在读取设备信息…</p>
+        </div>
+        <button id="closeDialog" class="icon-button" type="button" aria-label="关闭设备详情">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+
+      <div class="drawer-body">
+        <div id="detailError" class="notice notice--error" role="alert" hidden></div>
+        <div class="detail-status-line">
+          <span id="detailActivity" class="status-pill">读取中</span>
+          <span id="detailLastSeen">—</span>
+        </div>
+
+        <section class="detail-section" aria-labelledby="detailTelemetryTitle">
+          <div class="detail-section__heading"><span>01</span><h3 id="detailTelemetryTitle">仪器状态</h3><small id="detailTelemetryTime">—</small></div>
+          <div class="detail-state-card">
+            <span>当前状态</span><strong id="detailState">—</strong>
+          </div>
+          <dl class="detail-grid">
+            <div><dt>探针转速</dt><dd id="detailRpm">—</dd></div>
+            <div><dt>Z 轴位置</dt><dd id="detailZ">—</dd></div>
+            <div><dt>设备时间</dt><dd id="detailDeviceTime">—</dd></div>
+            <div><dt>服务器接收</dt><dd id="detailTelemetryReceived">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="detail-section" aria-labelledby="detailLocationTitle">
+          <div class="detail-section__heading"><span>02</span><h3 id="detailLocationTitle">最近有效定位</h3><small id="detailLocationTime">—</small></div>
+          <div class="coordinate-card">
+            <div><span>经度 LONGITUDE</span><strong id="detailLon">—</strong></div>
+            <div><span>纬度 LATITUDE</span><strong id="detailLat">—</strong></div>
+            <p id="detailLocationMeta">暂无有效定位</p>
+          </div>
+          <div id="detailMap" class="detail-map" aria-label="设备定位地图"></div>
+          <p id="mapFallback" class="map-fallback">地图加载中；坐标信息不受影响。</p>
+        </section>
+
+        <section class="detail-section" aria-labelledby="detailNetworkTitle">
+          <div class="detail-section__heading"><span>03</span><h3 id="detailNetworkTitle">网络与上传</h3><small id="detailNetworkTime">—</small></div>
+          <dl class="detail-grid detail-grid--three">
+            <div><dt>CSQ</dt><dd id="detailCsq">—</dd></div>
+            <div><dt>ssta</dt><dd id="detailSsta">—</dd></div>
+            <div><dt>netstatus</dt><dd id="detailNetstatus">—</dd></div>
+            <div><dt>上传状态</dt><dd id="detailUpload">—</dd></div>
+            <div><dt>MSG_ID</dt><dd id="detailMsgId">—</dd></div>
+            <div><dt>DTU 固件</dt><dd id="detailFirmware">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="detail-section" aria-labelledby="detailHistoryTitle">
+          <div class="detail-section__heading"><span>04</span><h3 id="detailHistoryTitle">设备历史</h3></div>
+          <div class="history-tabs" role="group" aria-label="历史记录类型">
+            <button class="is-active" type="button" data-kind="all">全部</button>
+            <button type="button" data-kind="location">定位</button>
+            <button type="button" data-kind="telemetry">仪器状态</button>
+          </div>
+          <ol id="detailHistory" class="detail-history"></ol>
+          <p class="history-note">最多显示 100 条；服务端历史窗口为 500 条。</p>
+        </section>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>
