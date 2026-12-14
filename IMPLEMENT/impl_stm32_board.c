@@ -9,7 +9,9 @@
 
 #include "platform_board.h"
 #include "impl_stm32_debug_uart.h"
+#include "impl_stm32_dtu_uart.h"
 #include "impl_stm32_encoder_adc.h"
+#include "impl_stm32_stepper.h"
 #include "impl_usb_cdc_device.h"
 #include "impl_usb_cdc_stream.h"
 #include "vendor_stm32_encoder_adc.h"   /* [NEW] PB11 使能引脚控制 */
@@ -30,6 +32,8 @@ const platform_board_t *platform_board_get(void)
     impl_stm32_board.byte_stream = impl_usb_cdc_stream_get();
     impl_stm32_board.usb_device = impl_usb_cdc_device_get();
     impl_stm32_board.debug_uart = impl_stm32_debug_uart_get();
+    impl_stm32_board.dtu_uart = impl_stm32_dtu_uart_get();
+    impl_stm32_board.stepper = impl_stm32_stepper_get();
 
     return &impl_stm32_board;
 }

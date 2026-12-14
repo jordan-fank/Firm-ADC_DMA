@@ -14,8 +14,24 @@
 #include "impl_stm32_debug_uart.h"
 #include "stm32f4xx.h"
 #include <stdio.h>
+#include <string.h>
 
 #define IMPL_DEBUG_UART_BAUDRATE       115200U   /* 调试串口波特率 */
+
+/*
+ * [NEW] USART1 RX：DMA 循环接收 + 行缓冲。
+ * 使用 DMA2_Stream2 / Channel4（USART1_RX），不占用 CPU 中断，
+ * 与 ADC 的 DMA2_Stream0 互不冲突；主循环通过 read_line 取完整命令行。
+ */
+#define IMPL_DEBUG_UART_RX_BUFFER_SIZE 256U
+#define IMPL_DEBUG_UART_LINE_SIZE      96U
+#define IMPL_DEBUG_UART_RX_DMA_STREAM  DMA2_Stream2
+#define IMPL_DEBUG_UART_RX_DMA_CHANNEL DMA_Channel_4
+
+static uint8_t impl_debug_uart_rx_buffer[IMPL_DEBUG_UART_RX_BUFFER_SIZE];
+static uint16_t impl_debug_uart_rx_read_pos;
+static char impl_debug_uart_rx_line[IMPL_DEBUG_UART_LINE_SIZE];
+static uint16_t impl_debug_uart_rx_line_len;
 
 /**
  * @brief 调试串口实现对象。
@@ -27,12 +43,17 @@ typedef struct {
 } impl_stm32_debug_uart_t;
 
 static platform_status_t impl_stm32_debug_uart_init(platform_debug_uart_t *uart);
+static uint16_t impl_stm32_debug_uart_read_line(platform_debug_uart_t *uart,
+                                                char *buf,
+                                                uint16_t capacity);
+static void impl_stm32_debug_uart_rx_dma_init(void);
 
 /**
  * @brief 调试串口操作表。
  */
 static const platform_debug_uart_ops_t impl_stm32_debug_uart_ops = {
-    impl_stm32_debug_uart_init
+    impl_stm32_debug_uart_init,
+    impl_stm32_debug_uart_read_line
 };
 
 static impl_stm32_debug_uart_t impl_stm32_debug_uart;
@@ -86,7 +107,104 @@ static platform_status_t impl_stm32_debug_uart_init(platform_debug_uart_t *uart)
     USART_Init(USART1, &usart);
     USART_Cmd(USART1, ENABLE);
 
+    /* [NEW] 接收方向走 DMA 循环缓冲，供 USART1 指令（步进电机）解析。 */
+    impl_stm32_debug_uart_rx_dma_init();
+
     return PLATFORM_OK;
+}
+
+/**
+ * @brief 初始化 USART1_RX 的 DMA 循环接收。
+ *
+ * DMA2_Stream2 / Channel4 对应 USART1_RX；循环模式把接收字节写入
+ * impl_debug_uart_rx_buffer，主循环按 NDTR 计算写指针并取行。
+ * 该路径不产生每字节中断，不会干扰 ADC 的 DMA2_Stream0。
+ */
+static void impl_stm32_debug_uart_rx_dma_init(void)
+{
+    DMA_InitTypeDef dma;
+
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_DMA2, ENABLE);
+    DMA_DeInit(IMPL_DEBUG_UART_RX_DMA_STREAM);
+
+    DMA_StructInit(&dma);
+    dma.DMA_Channel = IMPL_DEBUG_UART_RX_DMA_CHANNEL;
+    dma.DMA_PeripheralBaseAddr = (uint32_t)&(USART1->DR);
+    dma.DMA_Memory0BaseAddr = (uint32_t)impl_debug_uart_rx_buffer;
+    dma.DMA_DIR = DMA_DIR_PeripheralToMemory;
+    dma.DMA_BufferSize = IMPL_DEBUG_UART_RX_BUFFER_SIZE;
+    dma.DMA_PeripheralInc = DMA_PeripheralInc_Disable;
+    dma.DMA_MemoryInc = DMA_MemoryInc_Enable;
+    dma.DMA_PeripheralDataSize = DMA_PeripheralDataSize_Byte;
+    dma.DMA_MemoryDataSize = DMA_MemoryDataSize_Byte;
+    dma.DMA_Mode = DMA_Mode_Circular;
+    dma.DMA_Priority = DMA_Priority_Medium;
+    dma.DMA_FIFOMode = DMA_FIFOMode_Disable;
+    dma.DMA_FIFOThreshold = DMA_FIFOThreshold_HalfFull;
+    dma.DMA_MemoryBurst = DMA_MemoryBurst_Single;
+    dma.DMA_PeripheralBurst = DMA_PeripheralBurst_Single;
+    DMA_Init(IMPL_DEBUG_UART_RX_DMA_STREAM, &dma);
+    DMA_Cmd(IMPL_DEBUG_UART_RX_DMA_STREAM, ENABLE);
+    USART_DMACmd(USART1, USART_DMAReq_Rx, ENABLE);
+
+    impl_debug_uart_rx_read_pos = 0U;
+    impl_debug_uart_rx_line_len = 0U;
+}
+
+/**
+ * @brief 非阻塞读取一行 USART1 命令（以 '\n' 结束，剔除 '\r'）。
+ *
+ * @param uart platform 调试串口对象，本实现不使用。
+ * @param buf 输出缓冲区。
+ * @param capacity 输出缓冲区容量（含结尾 '\0'）。
+ * @return 行长度；0 表示当前没有完整行。
+ */
+static uint16_t impl_stm32_debug_uart_read_line(platform_debug_uart_t *uart,
+                                                char *buf,
+                                                uint16_t capacity)
+{
+    uint16_t write_pos;
+    uint16_t copy;
+
+    (void)uart;
+
+    if ((buf == 0) || (capacity == 0U)) {
+        return 0U;
+    }
+
+    write_pos = (uint16_t)(IMPL_DEBUG_UART_RX_BUFFER_SIZE -
+                           DMA_GetCurrDataCounter(IMPL_DEBUG_UART_RX_DMA_STREAM));
+    if (write_pos >= IMPL_DEBUG_UART_RX_BUFFER_SIZE) {
+        write_pos = 0U;
+    }
+
+    while (impl_debug_uart_rx_read_pos != write_pos) {
+        char ch = (char)impl_debug_uart_rx_buffer[impl_debug_uart_rx_read_pos];
+
+        impl_debug_uart_rx_read_pos =
+            (uint16_t)((impl_debug_uart_rx_read_pos + 1U) %
+                       IMPL_DEBUG_UART_RX_BUFFER_SIZE);
+
+        if (ch == '\n') {
+            copy = impl_debug_uart_rx_line_len;
+            if (copy >= capacity) {
+                copy = (uint16_t)(capacity - 1U);
+            }
+            if (copy > 0U) {
+                memcpy(buf, impl_debug_uart_rx_line, copy);
+            }
+            buf[copy] = '\0';
+            impl_debug_uart_rx_line_len = 0U;
+            return copy;
+        }
+
+        if ((ch != '\r') &&
+            (impl_debug_uart_rx_line_len + 1U < IMPL_DEBUG_UART_LINE_SIZE)) {
+            impl_debug_uart_rx_line[impl_debug_uart_rx_line_len++] = ch;
+        }
+    }
+
+    return 0U;
 }
 
 /**

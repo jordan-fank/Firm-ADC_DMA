@@ -46,6 +46,19 @@ typedef struct {
 } adc_stream_service_stats_t;
 
 /**
+ * @brief ADC 数据发送钩子。
+ *
+ * 默认不使用（直接写 USB 字节流）；link_service 初始化时接管发送，
+ * 以便在 FRAMED 模式下把 ADC 数据包进 ADC_DATA 帧。
+ *
+ * @param data 待发送的 ADC 字节。
+ * @param length 字节数，最大 512。
+ * @return PLATFORM_OK 表示已写入底层发送环；PLATFORM_BUSY 表示需要重试。
+ */
+typedef platform_status_t (*adc_stream_service_tx_handler_t)(const uint8_t *data,
+                                                             uint32_t length);
+
+/**
  * @brief 初始化 ADC 数据流服务及其依赖的 platform 对象。
  *
  * @return PLATFORM_OK 表示 USB、字节流、ADC 采样流全部初始化成功。
@@ -102,5 +115,23 @@ uint32_t adc_stream_service_get_queue_used(void);
  * @return 1 表示队列和命令都已处理完，可以睡眠；0 表示仍需继续轮询。
  */
 uint8_t adc_stream_service_can_sleep(void);
+
+/**
+ * @brief 把 USB 收到的字节转交给 ADC 服务的旧命令解析器。
+ *
+ * link_service 接管 USB RX 回调后，非 AA55 帧字节通过本函数进入原来的
+ * O/C/E/D/F/R 命令队列，保证 LEGACY 模式行为不变。
+ *
+ * @param data 收到的字节。
+ * @param length 字节数。
+ */
+void adc_stream_service_feed_rx(const uint8_t *data, uint32_t length);
+
+/**
+ * @brief 设置 ADC 数据发送钩子。
+ *
+ * @param handler 发送钩子；传 0 恢复默认的直写 USB 字节流。
+ */
+void adc_stream_service_set_tx_handler(adc_stream_service_tx_handler_t handler);
 
 #endif

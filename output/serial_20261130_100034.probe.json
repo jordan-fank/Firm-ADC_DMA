@@ -1,0 +1,93 @@
+{
+  "source_file": "C:\\Users\\wanji\\Desktop\\dist_slim\\YuantaiUpper_slim\\output\\serial_20261130_100034.txt",
+  "saved_at": "2026-11-30T10:00:34",
+  "counts_per_rev": 4000,
+  "debug_port": "COM7",
+  "probe_rpm": {
+    "index": 8,
+    "start": "2026-11-30T10:00:01.965",
+    "stop": "2026-11-30T10:00:16.545",
+    "implicit": false,
+    "incomplete": false,
+    "valid_count": 14,
+    "zero_count": 0,
+    "avg_rpm": 3076.0714285714284,
+    "min_rpm": 3030,
+    "max_rpm": 3118,
+    "latest_rpm": 3030,
+    "stale": false
+  },
+  "probe_rpm_target": 3000.0,
+  "sessions": [
+    {
+      "index": 2,
+      "start": "2026-11-30T09:46:52.130",
+      "stop": "2026-11-30T09:47:06.668",
+      "implicit": false,
+      "incomplete": false,
+      "valid_count": 14,
+      "zero_count": 0,
+      "avg_rpm": 3034.714285714286,
+      "min_rpm": 2979,
+      "max_rpm": 3077,
+      "latest_rpm": 3061,
+      "stale": false
+    },
+    {
+      "index": 4,
+      "start": "2026-11-30T09:49:43.343",
+      "stop": "2026-11-30T09:49:57.932",
+      "implicit": false,
+      "incomplete": false,
+      "valid_count": 14,
+      "zero_count": 0,
+      "avg_rpm": 2974.8571428571427,
+      "min_rpm": 2925,
+      "max_rpm": 3048,
+      "latest_rpm": 3048,
+      "stale": false
+    },
+    {
+      "index": 6,
+      "start": "2026-11-30T09:52:17.193",
+      "stop": "2026-11-30T09:52:31.703",
+      "implicit": false,
+      "incomplete": false,
+      "valid_count": 14,
+      "zero_count": 0,
+      "avg_rpm": 3030.785714285714,
+      "min_rpm": 3010,
+      "max_rpm": 3046,
+      "latest_rpm": 3010,
+      "stale": false
+    },
+    {
+      "index": 8,
+      "start": "2026-11-30T10:00:01.965",
+      "stop": "2026-11-30T10:00:16.545",
+      "implicit": false,
+      "incomplete": false,
+      "valid_count": 14,
+      "zero_count": 0,
+      "avg_rpm": 3076.0714285714284,
+      "min_rpm": 3030,
+      "max_rpm": 3118,
+      "latest_rpm": 3030,
+      "stale": false
+    },
+    {
+      "index": 9,
+      "start": "2026-11-30T10:00:17.043",
+      "stop": null,
+      "implicit": true,
+      "incomplete": true,
+      "valid_count": 36,
+      "zero_count": 0,
+      "avg_rpm": 3045.1388888888887,
+      "min_rpm": 2953,
+      "max_rpm": 3109,
+      "latest_rpm": 3104,
+      "stale": false
+    }
+  ]
+}

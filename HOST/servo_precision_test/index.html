@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230c1420'/%3E%3Ctext x='32' y='42' font-family='monospace' font-size='19' fill='%237db8ff' text-anchor='middle'%3EX3E%3C/text%3E%3C/svg%3E">
+  <title>SV-X3E 伺服精度测试台 · 1204 丝杠</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">X3E</div>
+    <div class="brand-text">
+      <h1>伺服精度测试台</h1>
+      <p>1204 丝杠 · 导程 4 mm/转 · 连续增量累计误差 · 禾川 SV-X3E Modbus RTU</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span class="badge" id="connBadge"><span class="dot"></span><span id="connText">未连接</span></span>
+    <span class="badge" id="runBadge"><span class="dot"></span><span id="runText">待机</span></span>
+    <button class="btn primary" id="btnConnect">选择串口并连接</button>
+    <button class="btn ghost" id="btnDisconnect" disabled>断开</button>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="rack">
+
+    <!-- ================= 连接与驱动器检查 ================= -->
+    <article class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">连接 / 驱动器检查</h2>
+        <span class="panel-sub">9600-8-N-2</span>
+      </div>
+      <div class="panel-body">
+        <div class="form-grid">
+          <div class="field">
+            <label for="slaveId">从站地址</label>
+            <input type="number" id="slaveId" min="1" max="254" value="3">
+          </div>
+          <div class="field">
+            <label>通信参数</label>
+            <input type="text" value="9600 / 8 / N / 2" readonly>
+          </div>
+          <div class="field span-2">
+            <div class="row tight">
+              <button class="btn small" id="btnReadParams">读取驱动器参数</button>
+              <button class="btn small" id="btnCfgSingle">配置单段相对模式</button>
+              <button class="btn small" id="btnCfgComm">启用通信 DI25/COIN</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="height:10px"></div>
+
+        <table class="mini-table">
+          <tr><td>P00.08 每转指令单位</td><td id="pUnitsPerRev">—</td></tr>
+          <tr><td>换算脉冲 / mm</td><td id="pPulsesPerMm">—</td></tr>
+          <tr><td>P08.00 执行方式</td><td id="pMode">—</td></tr>
+          <tr><td>P08.01 / P08.02 段</td><td id="pSeg">—</td></tr>
+          <tr><td>P08.04 指令类型</td><td id="pAbsRel">—</td></tr>
+          <tr><td>P08.08 当前速度</td><td id="pSpeedCfg">—</td></tr>
+          <tr><td>P08.09 当前加减速</td><td id="pAccelCfg">—</td></tr>
+          <tr><td>P20.11 通信选段</td><td id="pSegSel">—</td></tr>
+          <tr><td>P04.47 定位完成范围</td><td id="pCoinRange">—</td></tr>
+          <tr><td>P09.06 / P09.09</td><td id="pCommCfg">—</td></tr>
+          <tr><td>P09.11 通信保持时间</td><td id="pHold">—</td></tr>
+          <tr><td>P21.41 故障码</td><td id="pAlarm">—</td></tr>
+          <tr><td>P21.00 伺服状态</td><td id="pServo">—</td></tr>
+        </table>
+
+        <div style="height:9px"></div>
+        <div class="row tight">
+          <span class="tag" id="tagSingle">单段模式 —</span>
+          <span class="tag" id="tagDi25">DI25 —</span>
+          <span class="tag" id="tagCoin">COIN —</span>
+          <span class="tag" id="tagAlarm">报警 —</span>
+        </div>
+
+        <div style="height:10px"></div>
+        <p class="note">
+          测试前必须满足：<strong>P08.00=0（单次）</strong>、<strong>P08.01=P08.02=1</strong>、
+          <strong>P08.04=0（相对）</strong>、<strong>P09.06 bit9=1</strong>、<strong>P09.09 bit7=1</strong>。
+          不满足时“开始测试”会直接拦截，避免多跑第 2 段或收不到 COIN。
+        </p>
+      </div>
+    </article>
+
+    <!-- ================= 测试参数 ================= -->
+    <article class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">测试参数</h2>
+        <span class="panel-sub">增量步进</span>
+      </div>
+      <div class="panel-body">
+        <div class="form-grid">
+          <div class="field">
+            <label for="stepMm">单步目标距离 <span class="unit">mm</span></label>
+            <input type="number" id="stepMm" min="0.0001" step="0.0001" value="0.3">
+          </div>
+          <div class="field">
+            <label for="stepCount">步数 N</label>
+            <input type="number" id="stepCount" min="1" max="10000" step="1" value="100">
+          </div>
+          <div class="field span-2">
+            <div class="chips">
+              <button class="chip" id="preset10">10 步 → 3 mm</button>
+              <button class="chip active" id="preset100">100 步 → 30 mm</button>
+              <button class="chip" id="preset30">30 步 → 9 mm</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="dirSel">运动方向</label>
+            <select id="dirSel">
+              <option value="1">正向（P08.06 为正）</option>
+              <option value="-1">反向（P08.06 为负）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="speedRpm">最大速度 <span class="unit">rpm</span></label>
+            <input type="number" id="speedRpm" min="1" max="9000" step="1" value="100">
+          </div>
+
+          <div class="field">
+            <label for="accelMs">加减速时间 <span class="unit">ms</span></label>
+            <input type="number" id="accelMs" min="1" max="65535" step="1" value="10">
+          </div>
+          <div class="field" style="justify-content:flex-end">
+            <label class="check"><input type="checkbox" id="chkWriteAccel"> 写入 P08.09</label>
+          </div>
+
+          <div class="field">
+            <label for="settleMs">到位后等待 <span class="unit">ms</span></label>
+            <input type="number" id="settleMs" min="0" max="2000" step="10" value="60">
+          </div>
+          <div class="field">
+            <label for="timeoutMs">单步超时 <span class="unit">ms</span></label>
+            <input type="number" id="timeoutMs" min="300" max="60000" step="100" value="3000">
+          </div>
+
+          <div class="field">
+            <label for="maxTravel">行程上限 <span class="unit">mm</span></label>
+            <input type="number" id="maxTravel" min="0.1" max="500" step="0.1" value="40">
+          </div>
+          <div class="field">
+            <label for="leadMm">丝杠导程 <span class="unit">mm/转</span></label>
+            <input type="number" id="leadMm" min="0.1" max="100" step="0.01" value="4">
+          </div>
+
+          <div class="field">
+            <label for="cprVal">编码器 <span class="unit">计数/转</span></label>
+            <input type="number" id="cprVal" min="1" max="1073741824" step="1" value="131072">
+          </div>
+          <div class="field">
+            <label for="unitsOverride">指令单位/转（手动）</label>
+            <div class="row tight">
+              <input type="number" id="unitsOverride" min="1" max="1073741824" step="1" placeholder="自动读取">
+              <label class="check" style="flex:none"><input type="checkbox" id="chkUnitsOverride"> 手动</label>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="extStart">外部量具起点读数 <span class="unit">mm</span></label>
+            <input type="number" id="extStart" step="0.001" value="0">
+          </div>
+          <div class="field">
+            <label for="thresholdUm">合格阈值 <span class="unit">µm，0=不判定</span></label>
+            <input type="number" id="thresholdUm" min="0" step="1" value="0">
+          </div>
+
+          <div class="field span-2">
+            <label class="check"><input type="checkbox" id="chkStepByStep"> 逐步登记外部读数（每步完成后暂停）</label>
+          </div>
+
+          <div class="field span-2">
+            <div class="hint mono" id="quantInfo">等待读取 P00.08…</div>
+          </div>
+
+          <div class="field span-2">
+            <button class="btn primary start" id="btnStart">开始连续精度测试</button>
+          </div>
+
+          <div class="field span-2">
+            <div class="row tight">
+              <button class="btn" id="btnPause" disabled>暂停</button>
+              <button class="btn danger" id="btnStop" disabled>停止 / 释放触发</button>
+              <span class="spacer"></span>
+              <button class="btn small" id="btnStepUp" disabled>单步 +</button>
+              <button class="btn small" id="btnStepDown" disabled>单步 −</button>
+              <button class="btn small" id="btnReturn" disabled>反向回退 N 步</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="height:10px"></div>
+        <div class="safety">
+          <strong>安全：</strong>软件“停止”只释放 DI25，不保证立即切断正在执行的段；真正的急停必须用硬件急停/断电。
+          首次务必低速、空载、确认行程余量。竖直轴请确认抱闸与机械限位。
+        </div>
+      </div>
+    </article>
+
+    <!-- ================= 实时状态 ================= -->
+    <article class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">实时状态</h2>
+        <span class="panel-sub" id="runStateText">待机</span>
+      </div>
+      <div class="panel-body">
+        <div class="live-hero">
+          <div class="live-label">当前位置（反馈）</div>
+          <div class="live-pos"><span id="livePosMm">—</span><small>mm</small></div>
+          <div class="hint mono" id="livePosCount">计数 —</div>
+        </div>
+
+        <div class="live-grid">
+          <div class="live-item">
+            <span class="live-label">指令累计</span>
+            <div class="live-value" id="liveCmdMm">—</div>
+          </div>
+          <div class="live-item">
+            <span class="live-label">反馈累计</span>
+            <div class="live-value" id="liveFbMm">—</div>
+          </div>
+          <div class="live-item">
+            <span class="live-label">位置偏差</span>
+            <div class="live-value" id="liveDev">—</div>
+          </div>
+          <div class="live-item">
+            <span class="live-label">COIN</span>
+            <div class="live-value" id="liveCoin">—</div>
+          </div>
+          <div class="live-item">
+            <span class="live-label">实际转速</span>
+            <div class="live-value" id="liveSpeed">—</div>
+          </div>
+          <div class="live-item">
+            <span class="live-label">上一步耗时</span>
+            <div class="live-value" id="liveStepMs">—</div>
+          </div>
+        </div>
+
+        <div class="progress"><div class="progress-bar" id="progBar"></div></div>
+        <div class="progress-meta">
+          <span id="progText">0 / 0</span>
+          <span id="progPct">0%</span>
+        </div>
+
+        <div style="height:10px"></div>
+        <div class="row tight">
+          <button class="btn small" id="btnZero">当前位置设零</button>
+          <span class="spacer"></span>
+          <span class="hint mono" id="elapsed">00:00.0</span>
+        </div>
+
+        <div style="height:10px"></div>
+        <p class="hint" id="lastEvent">等待连接驱动器。</p>
+      </div>
+    </article>
+  </section>
+
+  <!-- ================= 结果 ================= -->
+  <section class="panel result-panel">
+    <div class="panel-head">
+      <h2 class="panel-title">精度结果</h2>
+      <span class="panel-sub">外部量具为准 · 编码器反馈仅作驱动侧参考</span>
+    </div>
+    <div class="result-body">
+
+      <div class="banner" id="demoBanner">演示数据，仅用于预览报表格式，不是实测结果。</div>
+      <div class="banner" id="restoreBanner">已恢复上一次测试结果。若要重新测试，请点击“清空结果”。</div>
+
+      <div class="hero-result">
+        <div class="hero-card primary">
+          <div class="hero-label">机械累计误差（外部实测）</div>
+          <div class="hero-number dim" id="heroErr">—<span class="hero-unit" id="heroErrUnit">µm</span></div>
+          <div class="hero-sub" id="heroErrSub">录入外部终点读数后计算</div>
+        </div>
+        <div class="hero-card">
+          <div class="hero-label">名义目标</div>
+          <div class="hero-number" id="heroNominal">—<span class="hero-unit">mm</span></div>
+          <div class="hero-sub" id="heroNominalSub">N × 步长</div>
+        </div>
+        <div class="hero-card">
+          <div class="hero-label">外部实测累计</div>
+          <div class="hero-number" id="heroExternal">—<span class="hero-unit">mm</span></div>
+          <div class="hero-sub" id="heroExternalSub">终点读数 − 起点读数</div>
+        </div>
+        <div class="hero-card">
+          <div class="hero-label">驱动反馈累计</div>
+          <div class="hero-number" id="heroFeedback">—<span class="hero-unit">mm</span></div>
+          <div class="hero-sub" id="heroFeedbackSub">编码器 P21.17</div>
+        </div>
+        <div class="hero-card">
+          <div class="hero-label">指令累计</div>
+          <div class="hero-number" id="heroCommanded">—<span class="hero-unit">mm</span></div>
+          <div class="hero-sub" id="heroCommandedSub">P08.06 累加</div>
+        </div>
+      </div>
+
+      <div class="stat-grid">
+        <div class="stat">
+          <div class="stat-label">驱动侧累计误差</div>
+          <div class="stat-value" id="statFbError">—</div>
+          <div class="stat-sub" id="statFbErrorSub">反馈 − 名义目标</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">单步最大偏差</div>
+          <div class="stat-value" id="statMaxStep">—</div>
+          <div class="stat-sub" id="statMaxStepSub">相对 0.300 mm</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">单步标准差</div>
+          <div class="stat-value" id="statStd">—</div>
+          <div class="stat-sub" id="statStdSub">驱动反馈单步</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">最大累计误差</div>
+          <div class="stat-value" id="statMaxCum">—</div>
+          <div class="stat-sub" id="statMaxCumSub">全行程 |误差| 最大值</div>
+        </div>
+      </div>
+
+      <div class="stat-grid">
+        <div class="stat">
+          <div class="stat-label">总耗时</div>
+          <div class="stat-value" id="statTime">—</div>
+          <div class="stat-sub" id="statTimeSub">含通信与到位等待</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">单步平均耗时</div>
+          <div class="stat-value" id="statAvgStepMs">—</div>
+          <div class="stat-sub">从触发到释放</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">指令量化</div>
+          <div class="stat-value" id="statQuant">—</div>
+          <div class="stat-sub" id="statQuantSub">单步指令 / 实际</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">判定</div>
+          <div class="stat-value" id="statVerdict">—</div>
+          <div class="stat-sub" id="statVerdictSub">阈值 0 = 不判定</div>
+        </div>
+      </div>
+
+      <div style="height:12px"></div>
+      <div class="row">
+        <div class="field" style="width:190px">
+          <label for="extEnd">外部终点读数 <span class="unit">mm</span></label>
+          <input type="number" id="extEnd" step="0.001" placeholder="例如 3.021">
+        </div>
+        <button class="btn" id="btnApplyExt" disabled>计算误差</button>
+        <span class="spacer"></span>
+        <button class="btn small" id="btnDemo">载入演示数据</button>
+        <button class="btn small" id="btnExport" disabled>导出 CSV</button>
+        <button class="btn small" id="btnCopyReport" disabled>复制报告</button>
+        <button class="btn small danger" id="btnClear" disabled>清空结果</button>
+      </div>
+      <p class="hint" style="margin-top:8px">
+        只测终点时，把量具终点读数填到上面；要逐步分析时，可在下方表格每一行的“外部读数”里填写。表格数据优先于终点输入框。
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= 图表 ================= -->
+  <section class="chart-grid">
+    <article class="panel chart-card">
+      <div class="panel-head">
+        <h2 class="panel-title">累计误差</h2>
+        <span class="panel-sub">相对名义目标，µm</span>
+      </div>
+      <div class="panel-body">
+        <div class="chart-box"><canvas id="chartCum"></canvas></div>
+      </div>
+    </article>
+    <article class="panel chart-card">
+      <div class="panel-head">
+        <h2 class="panel-title">单步步长</h2>
+        <span class="panel-sub">每步实际增量，mm</span>
+      </div>
+      <div class="panel-body">
+        <div class="chart-box"><canvas id="chartStep"></canvas></div>
+      </div>
+    </article>
+  </section>
+
+  <!-- ================= 明细表 ================= -->
+  <section class="panel" style="margin-top:14px">
+    <div class="panel-head">
+      <h2 class="panel-title">逐步明细</h2>
+      <span class="panel-sub">外部读数可直接编辑</span>
+    </div>
+    <div class="panel-body">
+      <div class="table-wrap" id="tableWrap">
+        <table class="data">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>指令累计 mm</th>
+              <th>反馈累计 mm</th>
+              <th>反馈单步 mm</th>
+              <th>反馈单步误差 µm</th>
+              <th>反馈累计误差 µm</th>
+              <th>外部读数 mm</th>
+              <th>外部单步 mm</th>
+              <th>外部单步误差 µm</th>
+              <th>外部累计 mm</th>
+              <th>外部累计误差 µm</th>
+              <th>偏差 指令单位</th>
+              <th>耗时 ms</th>
+              <th>COIN</th>
+            </tr>
+          </thead>
+          <tbody id="tableBody"></tbody>
+        </table>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <span class="hint mono" id="tableCount">0 行</span>
+        <span class="spacer"></span>
+        <span class="hint">反馈误差 = 编码器反馈 − 名义目标；外部误差 = 量具读数 − 起点读数 − 名义目标。</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 日志 ================= -->
+  <section class="panel" style="margin-top:14px">
+    <div class="panel-head">
+      <h2 class="panel-title">运行日志</h2>
+      <span class="panel-sub">串口 / 触发 / 异常</span>
+    </div>
+    <div class="panel-body">
+      <div class="log" id="log"></div>
+      <div class="row" style="margin-top:8px">
+        <label class="check"><input type="checkbox" id="chkLogFrames"> 记录原始 Modbus 帧（调试用）</label>
+        <span class="spacer"></span>
+        <button class="btn small" id="btnClearLog">清空日志</button>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    SV-X3E 伺服精度测试台 · 单文件本地工具，不上传任何数据。
+    外部量具才是机械精度的最终依据；P21.17 编码器反馈只反映电机/驱动侧跟随，不包含丝杠螺距误差、反向间隙和弹性变形。
+    首次使用请阅读“使用说明.md”，并确认：COM 口未被 Qt 上位机占用、伺服已使能、行程余量足够、硬件急停可用。
+  </footer>
+</main>
+
+<!-- ================= 模态框 ================= -->
+<div class="modal" id="modal">
+  <div class="modal-card">
+    <h3 id="modalTitle">确认</h3>
+    <div class="modal-body" id="modalBody"></div>
+    <label class="check modal-confirm" id="modalConfirmWrap">
+      <input type="checkbox" id="modalConfirm"> <span id="modalConfirmText">我已确认</span>
+    </label>
+    <div class="modal-actions">
+      <button class="btn" id="modalCancel">取消</button>
+      <button class="btn primary" id="modalOk">确认</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script src="modbus.js"></script>
+<script src="chart.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

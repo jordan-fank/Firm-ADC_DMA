@@ -24,12 +24,29 @@
 
 #include "app_main.h"
 #include "adc_stream_service.h"
+#include "dtu_service.h"
+#include "link_service.h"
 #include "platform_board.h"
+#include "platform_time.h"
+#include "stepper_service.h"
 #include "vendor_stm32_encoder_adc.h"
 #include <stdio.h>
 
 #define APP_DEBUG_REPORT_PERIOD_US    1000000U   /* 采集期 D 行上报周期：1 秒 */
 #define APP_IDLE_REPORT_PERIOD_US     500000U    /* 空闲期 RPM 短行上报周期：500 ms */
+
+/**
+ * @brief 4G/DTU 功能编译开关。
+ *
+ * 1：启用 M100MG-C1 4G/定位；0：完全不初始化/不轮询 4G，
+ * 恢复旧 ADC 裸字节流和旧 USB 命令解析路径。
+ *
+ * 默认 1；量产或旧功能回归时可改为 0，或编译时传
+ * -DAPP_ENABLE_4G=0（源码用 #ifndef 保护，不冲突）。
+ */
+#ifndef APP_ENABLE_4G
+#define APP_ENABLE_4G 1
+#endif
 
 /**
  * @brief 让 Cortex-M4 内核进入 Sleep 等待中断。
@@ -208,13 +225,66 @@ void app_main(void)
     if ((board != 0) && (board->debug_uart != 0)) {
         (void)board->debug_uart->ops->init(board->debug_uart);
     }
+		
+		
+		
+		
+		
+		
+		
 
-    printf("BOOT uart=115200 service=%u usb=data pa5=trigger pa2=adc pb12=z idle=wfi\r\n",
+#if APP_ENABLE_4G
+    /*
+     * [NEW] DTU 串口与 1 ms 时基：为阶段 1 的 link/dtu 服务预留。
+     * 只初始化 USART6/DMA 和 TIM6，不改变 ADC、USB、USART1 的既有行为。
+     */
+    platform_time_init();
+    if ((board != 0) && (board->dtu_uart != 0) &&
+        (board->dtu_uart->ops != 0) && (board->dtu_uart->ops->init != 0)) {
+        (void)board->dtu_uart->ops->init(board->dtu_uart);
+    }
+
+    /*
+     * [NEW] DTU 状态/定位服务：只复位状态机，上电 2.5 s 后才开始查询，
+     * 所有命令和 LBS 等待都在主循环非阻塞推进。
+     */
+    (void)dtu_service_init();
+
+    /*
+     * [NEW] link_service 必须在 adc_stream_service_init() 之后调用：
+     * 它接管 USB RX 回调，并把非帧字节转发回原来的命令解析器。
+     * 关闭 4G 时不能调用，否则旧 USB 命令会进入 link ring 而无人解析。
+     */
+    (void)link_service_init();
+#endif
+		
+		
+		
+		
+
+    /*
+     * [NEW] 步进电机指令服务：USART1 接收 SP 命令，PD12/PD11 输出 PUL/DIR。
+     * 必须在调试串口初始化之后调用，才能复用 USART1 的 DMA 接收缓冲。
+     */
+	  //stepper_service_init();
+
+    printf("BOOT uart=115200 service=%u usb=data pa5=trigger pa2=adc pb12=z "
+           "idle=wfi\r\n",
            (unsigned)init_status);
 
     while (1) {
+			
+			
+#if APP_ENABLE_4G
+        link_service_poll();
+        dtu_service_poll();
+#endif
+			
+			
+			
         adc_stream_service_poll();
         app_debug_uart_poll();
+        //stepper_service_poll();
 
         /*
          * Cortex-M4 仅进入 Sleep 模式：HSE/PLL 和 USB 保持运行。

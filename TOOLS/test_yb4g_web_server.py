@@ -2,13 +2,16 @@
 # -*- coding: utf-8 -*-
 """YB4G 云服务的协议、存储和 HTTP API 回归测试。"""
 
+import http.client
 import importlib.util
 import json
 import struct
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from http.server import ThreadingHTTPServer
@@ -119,12 +122,22 @@ class ServerTestCase(unittest.TestCase):
         web_dir = root / "yb4g_web"
         (web_dir / "assets").mkdir(parents=True)
         (web_dir / "index.html").write_text("<h1>test</h1>", encoding="utf-8")
+        (web_dir / "login.html").write_text(
+            '<form method="post" action="/login"><input name="username"><input name="password"></form>',
+            encoding="utf-8")
         (web_dir / "app.css").write_text("body{}", encoding="utf-8")
         (web_dir / "app.js").write_text("void 0;", encoding="utf-8")
         (web_dir / "assets" / "origtech-logo.png").write_bytes(b"test-png")
         server.WEB_DIR = str(web_dir)
         self.old_log_line = server.log_line
         server.log_line = lambda _message: None
+        self.old_auth = (
+            server.WEB_USER, server.WEB_PASSWORD, server.LOGIN_DELAY_SEC)
+        server.WEB_USER = "tester"
+        server.WEB_PASSWORD = "test-pass"
+        server.LOGIN_DELAY_SEC = 0.0
+        with server.SESSIONS_LOCK:
+            server.SESSIONS.clear()
         server.LATEST = {}
         server.HISTORY = []
         server.DEVICES = {}
@@ -139,6 +152,9 @@ class ServerTestCase(unittest.TestCase):
         server.LATEST_FILE, server.HISTORY_FILE, server.DEVICES_FILE = self.old_files
         server.WEB_DIR = self.old_web_dir
         server.log_line = self.old_log_line
+        server.WEB_USER, server.WEB_PASSWORD, server.LOGIN_DELAY_SEC = self.old_auth
+        with server.SESSIONS_LOCK:
+            server.SESSIONS.clear()
         self.temp.cleanup()
 
     def start_http(self):
@@ -148,9 +164,34 @@ class ServerTestCase(unittest.TestCase):
         self.http_thread.start()
         return "http://127.0.0.1:{}".format(self.httpd.server_port)
 
+    def request_raw(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", self.httpd.server_port, timeout=2)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            response = conn.getresponse()
+            payload = response.read()
+            out_headers = {
+                name.lower(): value for name, value in response.getheaders()}
+            return response.status, out_headers, payload
+        finally:
+            conn.close()
+
+    def login(self, username="tester", password="test-pass"):
+        body = urllib.parse.urlencode(
+            {"username": username, "password": password}).encode("utf-8")
+        status, headers, _ = self.request_raw(
+            "POST", "/login", body,
+            {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 303)
+        cookie = headers.get("set-cookie", "")
+        self.assertIn("yb4g_session=", cookie)
+        return cookie.split(";", 1)[0]
+
     @staticmethod
-    def get_json(url):
-        with urllib.request.urlopen(url, timeout=2) as response:
+    def get_json(url, headers=None):
+        request = urllib.request.Request(url, headers=headers or {})
+        with urllib.request.urlopen(request, timeout=2) as response:
             return response.status, json.loads(response.read().decode("utf-8"))
 
     def store_frames(self, frames):
@@ -189,14 +230,15 @@ class ServerTestCase(unittest.TestCase):
     def test_legacy_api_and_health(self):
         self.store_frames([make_frame(msg_id=i) for i in range(1, 36)])
         base = self.start_http()
+        cookie = {"Cookie": self.login()}
 
-        status, latest = self.get_json(base + "/api/latest")
+        status, latest = self.get_json(base + "/api/latest", cookie)
         self.assertEqual(status, 200)
         self.assertEqual(latest["latest"]["msg_id"], 35)
         self.assertEqual(len(latest["history"]), 30)
         self.assertEqual(latest["history"][0]["msg_id"], 6)
 
-        status, history = self.get_json(base + "/api/history?limit=5")
+        status, history = self.get_json(base + "/api/history?limit=5", cookie)
         self.assertEqual(status, 200)
         self.assertEqual([row["msg_id"] for row in history["history"]], [31, 32, 33, 34, 35])
 
@@ -223,14 +265,16 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual({row["dev"] for row in response["devices"]}, {"YB2511-1"})
 
         base = self.start_http()
-        status, devices = self.get_json(base + "/api/devices")
+        cookie = {"Cookie": self.login()}
+        status, devices = self.get_json(base + "/api/devices", cookie)
         self.assertEqual(status, 200)
         self.assertEqual(devices["summary"]["total"], 2)
-        status, detail = self.get_json(base + "/api/devices/DEVICE-A")
+        status, detail = self.get_json(base + "/api/devices/DEVICE-A", cookie)
         self.assertEqual(status, 200)
         self.assertEqual(detail["records"]["latest_telemetry"]["msg_id"], 3)
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(base + "/api/devices/UNKNOWN", timeout=2)
+            urllib.request.urlopen(urllib.request.Request(
+                base + "/api/devices/UNKNOWN", headers=cookie), timeout=2)
         self.assertEqual(caught.exception.code, 404)
 
     def test_identity_priority_fallback_and_unidentified(self):
@@ -295,17 +339,23 @@ class ServerTestCase(unittest.TestCase):
             make_frame(msg_id=6, device_id="DEVICE-A", payload=b"not-json"),
         ])
         base = self.start_http()
-        _, result = self.get_json(base + "/api/history?device_id=DEVICE-A&kind=telemetry&limit=1")
+        cookie = {"Cookie": self.login()}
+        _, result = self.get_json(
+            base + "/api/history?device_id=DEVICE-A&kind=telemetry&limit=1", cookie)
         self.assertEqual([row["msg_id"] for row in result["history"]], [3])
-        _, result = self.get_json(base + "/api/history?device_id=DEVICE-A&kind=other")
+        _, result = self.get_json(
+            base + "/api/history?device_id=DEVICE-A&kind=other", cookie)
         self.assertEqual([row["msg_id"] for row in result["history"]], [6])
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(base + "/api/history?kind=invalid", timeout=2)
+            urllib.request.urlopen(urllib.request.Request(
+                base + "/api/history?kind=invalid", headers=cookie), timeout=2)
         self.assertEqual(caught.exception.code, 400)
 
     def test_static_whitelist_and_private_files(self):
         base = self.start_http()
-        with urllib.request.urlopen(base + "/", timeout=2) as response:
+        cookie = {"Cookie": self.login()}
+        with urllib.request.urlopen(urllib.request.Request(
+                base + "/", headers=cookie), timeout=2) as response:
             self.assertEqual(response.status, 200)
             self.assertIn("text/html", response.headers["Content-Type"])
         with urllib.request.urlopen(base + "/assets/origtech-logo.png", timeout=2) as response:
@@ -318,8 +368,109 @@ class ServerTestCase(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 with self.assertRaises(urllib.error.HTTPError) as caught:
-                    urllib.request.urlopen(base + path, timeout=2)
+                    urllib.request.urlopen(urllib.request.Request(
+                        base + path, headers=cookie), timeout=2)
                 self.assertEqual(caught.exception.code, 404)
+
+    def test_login_gate_public_paths_and_login_page(self):
+        self.start_http()
+
+        status, headers, _ = self.request_raw("GET", "/")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], "/login")
+
+        status, headers, _ = self.request_raw("GET", "/app.js")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], "/login")
+
+        status, _, body = self.request_raw("GET", "/api/devices")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body.decode("utf-8")), {
+            "ok": False, "error": "unauthorized",
+        })
+
+        status, _, body = self.request_raw("GET", "/login")
+        self.assertEqual(status, 200)
+        self.assertIn(b'action="/login"', body)
+
+        status, _, body = self.request_raw("GET", "/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+
+    def test_login_cookie_attributes_and_logout(self):
+        base = self.start_http()
+        form_headers = {"Content-Type": "application/x-www-form-urlencoded"}
+
+        wrong = urllib.parse.urlencode(
+            {"username": "tester", "password": "wrong"}).encode("utf-8")
+        status, headers, _ = self.request_raw(
+            "POST", "/login", wrong, form_headers)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["location"], "/login?error=1")
+        self.assertNotIn("set-cookie", headers)
+
+        good = urllib.parse.urlencode(
+            {"username": "tester", "password": "test-pass"}).encode("utf-8")
+        status, headers, _ = self.request_raw(
+            "POST", "/login", good, form_headers)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["location"], "/")
+        set_cookie = headers["set-cookie"]
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("SameSite=Lax", set_cookie)
+        self.assertIn("Max-Age={}".format(server.SESSION_TTL_SEC), set_cookie)
+
+        cookie = {"Cookie": set_cookie.split(";", 1)[0]}
+        status, _, _ = self.request_raw("GET", "/", headers=cookie)
+        self.assertEqual(status, 200)
+        status, headers, _ = self.request_raw("GET", "/login", headers=cookie)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["location"], "/")
+        status, doc = self.get_json(base + "/api/devices", cookie)
+        self.assertEqual(status, 200)
+
+        status, headers, _ = self.request_raw("POST", "/logout", b"", cookie)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["location"], "/login?logged_out=1")
+        self.assertIn("Max-Age=0", headers["set-cookie"])
+
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(urllib.request.Request(
+                base + "/api/devices", headers=cookie), timeout=2)
+        self.assertEqual(caught.exception.code, 401)
+
+    def test_session_expiry(self):
+        self.start_http()
+        cookie = self.login()
+        token = cookie.split("=", 1)[1]
+        with server.SESSIONS_LOCK:
+            server.SESSIONS[token] = time.time() - 1
+
+        status, _, _ = self.request_raw(
+            "GET", "/api/devices", headers={"Cookie": cookie})
+        self.assertEqual(status, 401)
+
+    def test_auth_not_configured_keeps_tcp(self):
+        server.WEB_USER = ""
+        server.WEB_PASSWORD = ""
+        self.start_http()
+
+        status, _, body = self.request_raw("GET", "/")
+        self.assertEqual(status, 503)
+        self.assertIn("YB4G_WEB_USER", body.decode("utf-8"))
+
+        status, _, body = self.request_raw("GET", "/api/devices")
+        self.assertEqual(status, 503)
+        self.assertEqual(
+            json.loads(body.decode("utf-8"))["error"], "auth not configured")
+
+        status, _, body = self.request_raw("GET", "/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+
+        self.store_frames([make_frame(msg_id=77)])
+        self.assertEqual(server.LATEST["msg_id"], 77)
+        self.assertEqual(server.HISTORY[0]["msg_id"], 77)
 
 
 if __name__ == "__main__":

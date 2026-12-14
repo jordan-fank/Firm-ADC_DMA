@@ -1,0 +1,65 @@
+{
+  "source_file": "C:\\Users\\wanji\\Desktop\\dist_slim\\YuantaiUpper_slim\\output\\serial_20261130_095000.txt",
+  "saved_at": "2026-11-30T09:50:00",
+  "counts_per_rev": 4000,
+  "debug_port": "COM7",
+  "probe_rpm": {
+    "index": 4,
+    "start": "2026-11-30T09:49:43.343",
+    "stop": "2026-11-30T09:49:57.932",
+    "implicit": false,
+    "incomplete": false,
+    "valid_count": 14,
+    "zero_count": 0,
+    "avg_rpm": 2974.8571428571427,
+    "min_rpm": 2925,
+    "max_rpm": 3048,
+    "latest_rpm": 3048,
+    "stale": false
+  },
+  "probe_rpm_target": 3000.0,
+  "sessions": [
+    {
+      "index": 2,
+      "start": "2026-11-30T09:46:52.130",
+      "stop": "2026-11-30T09:47:06.668",
+      "implicit": false,
+      "incomplete": false,
+      "valid_count": 14,
+      "zero_count": 0,
+      "avg_rpm": 3034.714285714286,
+      "min_rpm": 2979,
+      "max_rpm": 3077,
+      "latest_rpm": 3061,
+      "stale": false
+    },
+    {
+      "index": 4,
+      "start": "2026-11-30T09:49:43.343",
+      "stop": "2026-11-30T09:49:57.932",
+      "implicit": false,
+      "incomplete": false,
+      "valid_count": 14,
+      "zero_count": 0,
+      "avg_rpm": 2974.8571428571427,
+      "min_rpm": 2925,
+      "max_rpm": 3048,
+      "latest_rpm": 3048,
+      "stale": false
+    },
+    {
+      "index": 5,
+      "start": "2026-11-30T09:49:58.432",
+      "stop": null,
+      "implicit": true,
+      "incomplete": true,
+      "valid_count": 5,
+      "zero_count": 0,
+      "avg_rpm": 3057.0,
+      "min_rpm": 3030,
+      "max_rpm": 3095,
+      "latest_rpm": 3095,
+      "stale": false
+    }
+  ]
+}

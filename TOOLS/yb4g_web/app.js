@@ -303,6 +303,10 @@
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+      if (response.status === 401) {
+        window.location.replace("/login");
+        throw new Error("unauthorized");
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const doc = await response.json();
       if (!doc || doc.ok !== true) throw new Error("接口返回异常");

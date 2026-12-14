@@ -47,3 +47,6 @@ HOST/QTapp_revision/QTapp_revision/dist/
 HOST/QTapp_revision/QTapp_revision/dist_onefile/
 HOST/QTapp_revision/QTapp_revision/dist_slim/
 *.exe
+
+# ===== output/ 下的波形采集数据（.xyz 单文件 100MB+，超 GitHub 上限）=====
+output/*.xyz

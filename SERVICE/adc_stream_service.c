@@ -90,6 +90,7 @@ typedef struct {
     adc_stream_service_state_t state;
     platform_adc_stream_t *adc_stream;
     platform_byte_stream_t *byte_stream;
+    adc_stream_service_tx_handler_t tx_handler;
     platform_usb_device_t *usb_device;
     uint8_t pending_command;
     uint8_t stop_requested;
@@ -184,6 +185,14 @@ static void adc_stream_service_reset_adc_queue(void)
  */
 static platform_status_t adc_stream_service_send_bytes(const uint8_t *data, uint32_t length)
 {
+    /*
+     * link_service 接管发送后，FRAMED 模式由它包装 ADC_DATA 帧；
+     * LEGACY 模式它仍然直接写原始字节，行为与改动前一致。
+     */
+    if (adc_stream_service.tx_handler != 0) {
+        return adc_stream_service.tx_handler(data, length);
+    }
+
     if ((adc_stream_service.byte_stream == 0) ||
         (adc_stream_service.byte_stream->ops == 0) ||
         (adc_stream_service.byte_stream->ops->send == 0)) {
@@ -621,6 +630,7 @@ platform_status_t adc_stream_service_init(void)
 
     adc_stream_service.adc_stream = board->adc_stream;
     adc_stream_service.byte_stream = board->byte_stream;
+    adc_stream_service.tx_handler = 0;
     adc_stream_service.usb_device = board->usb_device;
     adc_stream_service.pending_command = 0U;
     adc_stream_service.stop_requested = 0U;
@@ -858,6 +868,25 @@ uint8_t adc_stream_service_can_sleep(void)
     }
 
     return 1U;
+}
+
+/**
+ * @brief 把 USB 收到的字节转交给 ADC 服务的旧命令解析器。
+ *
+ * link_service 接管 USB RX 回调后，非 AA55 帧字节通过本函数进入原来的
+ * 64 B 命令队列，保证 LEGACY 模式下的 O/C/E/D/F/R 语义不变。
+ */
+void adc_stream_service_feed_rx(const uint8_t *data, uint32_t length)
+{
+    adc_stream_service_rx_callback(0, data, length, &adc_stream_service);
+}
+
+/**
+ * @brief 设置 ADC 数据发送钩子。
+ */
+void adc_stream_service_set_tx_handler(adc_stream_service_tx_handler_t handler)
+{
+    adc_stream_service.tx_handler = handler;
 }
 
 /**

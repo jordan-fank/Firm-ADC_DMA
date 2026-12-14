@@ -34,6 +34,14 @@ virtualFolder:
         - path: ../SERVICE/adc_fir.c
         - path: ../SERVICE/adc_fir.h
         - path: ../SERVICE/adc_fir_coeffs.h
+        - path: ../SERVICE/stepper_service.c
+        - path: ../SERVICE/stepper_service.h
+        - path: ../SERVICE/link_service.c
+        - path: ../SERVICE/link_service.h
+        - path: ../SERVICE/dtu_stream.c
+        - path: ../SERVICE/dtu_stream.h
+        - path: ../SERVICE/dtu_service.c
+        - path: ../SERVICE/dtu_service.h
       folders: []
     - name: PLATFORM
       files:
@@ -42,14 +50,24 @@ virtualFolder:
         - path: ../PLATFORM/platform_byte_stream.h
         - path: ../PLATFORM/platform_usb_device.h
         - path: ../PLATFORM/platform_board.h
+        - path: ../PLATFORM/platform_debug_uart.h
+        - path: ../PLATFORM/platform_stepper.h
+        - path: ../PLATFORM/platform_dtu_uart.h
+        - path: ../PLATFORM/platform_time.h
       folders: []
     - name: IMPLEMENT
       files:
         - path: ../IMPLEMENT/impl_stm32_board.c
         - path: ../IMPLEMENT/impl_stm32_debug_uart.c
         - path: ../IMPLEMENT/impl_stm32_debug_uart.h
+        - path: ../IMPLEMENT/impl_stm32_dtu_uart.c
+        - path: ../IMPLEMENT/impl_stm32_dtu_uart.h
+        - path: ../IMPLEMENT/impl_stm32_time.c
+        - path: ../IMPLEMENT/impl_stm32_time.h
         - path: ../IMPLEMENT/impl_stm32_encoder_adc.c
         - path: ../IMPLEMENT/impl_stm32_encoder_adc.h
+        - path: ../IMPLEMENT/impl_stm32_stepper.c
+        - path: ../IMPLEMENT/impl_stm32_stepper.h
         - path: ../IMPLEMENT/impl_usb_cdc_device.c
         - path: ../IMPLEMENT/impl_usb_cdc_device.h
         - path: ../IMPLEMENT/impl_usb_cdc_stream.c
@@ -59,6 +77,10 @@ virtualFolder:
       files:
         - path: ../VENDOR/vendor_stm32_encoder_adc.c
         - path: ../VENDOR/vendor_stm32_encoder_adc.h
+        - path: ../VENDOR/vendor_stm32_dtu_uart.c
+        - path: ../VENDOR/vendor_stm32_dtu_uart.h
+        - path: ../VENDOR/vendor_stm32_stepper.c
+        - path: ../VENDOR/vendor_stm32_stepper.h
         - path: ../VENDOR/vendor_usb_cdc.c
         - path: ../VENDOR/vendor_usb_cdc.h
       folders: []

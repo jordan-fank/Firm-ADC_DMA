@@ -78,6 +78,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .product-identity strong { font-size: 18px; font-weight: 650; letter-spacing: .08em; }
 .product-identity span { color: var(--muted); font: 10px var(--font-number); letter-spacing: .16em; }
 .header-actions { margin-left: auto; display: flex; align-items: center; gap: 24px; }
+.logout-form { display: flex; margin: 0; }
+.logout-form .button--ghost .icon { width: 17px; height: 17px; }
 .data-state { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
 .data-state__line { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
 .data-state small { color: var(--muted); font-size: 11px; }
@@ -326,6 +328,8 @@ button.activity-button:hover .activity-device { color: var(--brand); }
   .header-actions { gap: 0; }
   .button--primary { width: 39px; min-height: 39px; padding: 0; border-radius: 50%; }
   .button--primary span { display: none; }
+  .logout-form .button { width: 39px; min-height: 39px; padding: 0; margin-left: 8px; border-radius: 50%; }
+  .logout-form .button span { display: none; }
   .main-nav__inner { min-height: 47px; padding: 0 8px; gap: 0; }
   .nav-link { min-width: 0; padding: 0 12px; flex: 1 1 0; font-size: 11px; }
   .nav-link .icon { display: none; }
@@ -376,6 +380,11 @@ button.activity-button:hover .activity-device { color: var(--brand); }
   .detail-map { height: 225px; }
   .history-tabs { display: flex; }
   .history-tabs button { min-width: 0; flex: 1; }
+}
+
+@media (max-width: 480px) {
+  .product-identity span { display: none; }
+  .product-identity strong { white-space: nowrap; letter-spacing: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

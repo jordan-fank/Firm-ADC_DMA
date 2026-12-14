@@ -1,0 +1,1491 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>伺服精度测试上位机 · 0.3mm 累计精度</title>
+<style>
+  :root {
+    --bg: #08111f;
+    --panel: #0f1b2e;
+    --panel-2: #14243b;
+    --line: #243b5a;
+    --text: #dbeafe;
+    --muted: #8fa9c9;
+    --cyan: #22d3ee;
+    --blue: #60a5fa;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #fb7185;
+    --shadow: 0 12px 30px rgba(0, 0, 0, .28);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.55;
+    background:
+      radial-gradient(circle at 8% 0%, rgba(34, 211, 238, .08), transparent 30%),
+      radial-gradient(circle at 92% 8%, rgba(96, 165, 250, .08), transparent 32%),
+      var(--bg);
+  }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .45; }
+  header {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 13px 22px;
+    background: rgba(8, 17, 31, .9);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(12px);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .logo {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(140deg, var(--cyan), var(--blue));
+    box-shadow: 0 0 22px rgba(34, 211, 238, .24);
+    position: relative; flex: 0 0 auto;
+  }
+  .logo::after {
+    content: ""; position: absolute; inset: 9px; border: 2px solid #06101e;
+    border-radius: 50%; border-right-color: transparent; transform: rotate(28deg);
+  }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: .4px; }
+  .brand p { margin: 0; color: var(--muted); font-size: 11.5px; }
+  .conn { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+  .led {
+    width: 9px; height: 9px; border-radius: 50%; background: #64748b;
+    box-shadow: 0 0 0 4px rgba(100, 116, 139, .12); flex: 0 0 auto;
+  }
+  .led.on { background: var(--green); box-shadow: 0 0 0 4px rgba(52, 211, 153, .14), 0 0 12px var(--green); }
+  .led.run { background: var(--cyan); box-shadow: 0 0 0 4px rgba(34, 211, 238, .15), 0 0 12px var(--cyan); }
+  .layout { display: grid; grid-template-columns: 368px minmax(0, 1fr); gap: 16px; padding: 16px 20px 28px; }
+  .panel {
+    background: linear-gradient(180deg, rgba(20, 36, 59, .96), rgba(15, 27, 46, .96));
+    border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+  }
+  aside { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .section { padding: 14px 15px; }
+  .section + .section { border-top: 1px solid var(--line); }
+  .section h2 { margin: 0 0 11px; font-size: 13px; color: #e8f4ff; letter-spacing: .3px; display: flex; align-items: center; gap: 8px; }
+  .section h2::before { content: ""; width: 3px; height: 14px; border-radius: 2px; background: linear-gradient(var(--cyan), var(--blue)); }
+  .field { display: grid; grid-template-columns: 1fr 116px; align-items: center; gap: 8px; margin: 7px 0; }
+  .field label { color: var(--muted); font-size: 12px; }
+  .field input, .field select {
+    width: 100%; padding: 6px 8px; border-radius: 7px;
+    border: 1px solid #2a4669; background: #0a1424; color: var(--text);
+    outline: none;
+  }
+  .field input:focus, .field select:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(34, 211, 238, .09); }
+  .inline { display: flex; gap: 6px; align-items: center; }
+  .inline > input { flex: 1 1 0; min-width: 0; }
+  .field.count { grid-template-columns: 1fr 152px; }
+  .quick {
+    border: 1px solid #2a4669; background: #102039; color: var(--cyan);
+    padding: 5px 8px; border-radius: 6px; font-size: 11.5px;
+  }
+  .quick:hover { border-color: var(--cyan); }
+  .hint { margin: 7px 0 0; color: var(--muted); font-size: 11.5px; }
+  .calc {
+    margin: 10px 0 8px; padding: 9px 10px; border-radius: 8px;
+    background: rgba(34, 211, 238, .055); border: 1px solid rgba(34, 211, 238, .18);
+    color: #bfefff; font-size: 11.5px;
+  }
+  .calc b { color: #fff; }
+  .calc .warn { color: var(--amber); }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .btn {
+    border: 1px solid #2f547d; background: #132a47; color: #dff4ff;
+    border-radius: 8px; padding: 8px 10px; font-weight: 600; transition: .16s;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--cyan); transform: translateY(-1px); }
+  .btn.primary { background: linear-gradient(135deg, #0891b2, #2563eb); border-color: transparent; color: #fff; }
+  .btn.danger { background: linear-gradient(135deg, #9f1239, #be123c); border-color: transparent; color: #fff; }
+  .btn.ghost { background: transparent; }
+  .btn.wide { grid-column: 1 / -1; }
+  .check-box {
+    margin-top: 9px; max-height: 250px; overflow: auto;
+    background: #091426; border: 1px solid #203a59; border-radius: 8px; padding: 8px 9px;
+    font-size: 11.5px; color: var(--muted);
+  }
+  .check-grid { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; }
+  .check-grid .v { color: #dff4ff; font-variant-numeric: tabular-nums; text-align: right; }
+  .notice { margin-top: 7px; padding: 6px 8px; border-radius: 6px; line-height: 1.45; }
+  .notice.error { color: #fecdd3; background: rgba(251, 113, 133, .1); border: 1px solid rgba(251, 113, 133, .25); }
+  .notice.warn { color: #fde68a; background: rgba(251, 191, 36, .08); border: 1px solid rgba(251, 191, 36, .2); }
+  .notice.ok { color: #a7f3d0; background: rgba(52, 211, 153, .08); border: 1px solid rgba(52, 211, 153, .2); }
+  .content { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  .topbar {
+    padding: 11px 14px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  }
+  .status { display: flex; align-items: center; gap: 9px; min-width: 210px; color: var(--muted); font-size: 12px; }
+  .progress { flex: 1; height: 8px; border-radius: 99px; background: #0a1424; border: 1px solid #203a59; overflow: hidden; min-width: 160px; }
+  .progress i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--blue)); transition: width .2s; }
+  .progress-text { color: #c7e8ff; font-variant-numeric: tabular-nums; min-width: 92px; text-align: right; }
+  .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .card {
+    background: linear-gradient(180deg, rgba(20, 36, 59, .95), rgba(15, 27, 46, .95));
+    border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; min-width: 0;
+  }
+  .card span { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card strong { display: block; margin-top: 3px; font-size: 18px; font-weight: 700; letter-spacing: .3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .card small { display: block; color: #6f8bac; font-size: 10.5px; margin-top: 1px; }
+  .ok { color: var(--green) !important; }
+  .bad { color: var(--red) !important; }
+  .amber { color: var(--amber) !important; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .chart-box { padding: 9px 10px 5px; min-width: 0; }
+  .chart-box canvas { width: 100%; height: 220px; display: block; }
+  .table-box { padding: 0; overflow: hidden; }
+  .table-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 13px; border-bottom: 1px solid var(--line); gap: 10px; }
+  .table-head h3 { margin: 0; font-size: 12.5px; font-weight: 600; }
+  .table-head span { color: var(--muted); font-size: 11px; }
+  .table-scroll { max-height: 360px; overflow: auto; }
+  table { width: 100%; min-width: 900px; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid rgba(36, 59, 90, .65); white-space: nowrap; text-align: right; }
+  th { position: sticky; top: 0; z-index: 1; background: #102039; color: #a9c6e6; font-weight: 600; }
+  th:first-child, td:first-child { text-align: center; }
+  td:nth-child(10) { text-align: left; color: var(--muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+  tbody tr:hover { background: rgba(34, 211, 238, .045); }
+  .log-box { padding: 0; }
+  .log-head { padding: 9px 13px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+  .log-head h3 { margin: 0; font-size: 12.5px; }
+  .log { height: 130px; overflow: auto; padding: 7px 12px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; color: #9fc3e6; background: #081321; }
+  .log-line { white-space: pre-wrap; word-break: break-word; padding: 1px 0; }
+  .log-line .t { color: #52708f; margin-right: 7px; }
+  .log-line.warn { color: #fde68a; }
+  .log-line.error { color: #fda4af; }
+  .log-line.ok { color: #86efac; }
+  footer { padding: 0 22px 22px; color: #6685a5; font-size: 11px; }
+  details { margin-top: 8px; color: var(--muted); font-size: 11.5px; }
+  summary { cursor: pointer; color: #a9c6e6; }
+  details p { margin: 6px 0 0; }
+  .external { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .external .field { grid-template-columns: 1fr; gap: 3px; margin: 0; }
+  .external .field label { font-size: 11px; }
+  .ext-result { margin-top: 8px; padding: 8px 9px; border-radius: 7px; background: #0a1424; border: 1px solid #203a59; color: #c7e8ff; font-size: 11.5px; min-height: 34px; }
+  @media (max-width: 1000px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+    aside .panel:first-child { grid-column: 1 / -1; }
+  }
+  @media (max-width: 760px) {
+    header { align-items: flex-start; flex-direction: column; }
+    .conn { justify-content: flex-start; }
+    aside { grid-template-columns: 1fr; }
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .charts { grid-template-columns: 1fr; }
+    .layout { padding: 12px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo"></div>
+    <div>
+      <h1>伺服精度测试上位机</h1>
+      <p>禾川 SV-X3E · Z 轴 · 0.3 mm 单步累计精度 · Modbus RTU / Web Serial</p>
+    </div>
+  </div>
+  <div class="conn">
+    <div class="led" id="serialLed"></div>
+    <span id="serialState" style="color:#8fa9c9;font-size:12px;">未连接</span>
+    <button class="btn" id="btnConnect">连接串口</button>
+    <button class="btn ghost" id="btnDisconnect" disabled>断开</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside>
+    <div class="panel">
+      <div class="section">
+        <h2>1. 通信与驱动器自检</h2>
+        <div class="field"><label>从站地址</label><input id="slaveId" type="number" min="1" max="247" value="3"></div>
+        <div class="field"><label>波特率</label>
+          <select id="baudRate">
+            <option value="9600" selected>9600</option>
+            <option value="19200">19200</option>
+            <option value="38400">38400</option>
+            <option value="57600">57600</option>
+            <option value="115200">115200</option>
+          </select>
+        </div>
+        <div class="field"><label>数据格式</label>
+          <select id="dataFormat">
+            <option value="8N2" selected>8 数据位 / 无校验 / 2 停止位</option>
+            <option value="8N1">8 数据位 / 无校验 / 1 停止位</option>
+            <option value="8E1">8 数据位 / 偶校验 / 1 停止位</option>
+            <option value="8O1">8 数据位 / 奇校验 / 1 停止位</option>
+          </select>
+        </div>
+        <p class="hint">默认 9600-8-N-2，对应 P09.01=0、P09.02=0。使用 USB-RS485 适配器；浏览器只支持 Chrome / Edge。</p>
+        <button class="btn wide" id="btnSelfCheck" disabled style="width:100%;margin-top:8px;">读取参数 / 自检</button>
+        <div class="check-box" id="selfCheckBox">尚未自检。连接后点击“读取参数 / 自检”。</div>
+        <details>
+          <summary>测试前提（务必确认）</summary>
+          <p>P00.05=2（内部位置指令）；P08.04=0（相对位置）；P08.00=0（单次运行）；P08.01/P08.02=1（第 1 段）；P00.08=360（90 单位/mm，0.3mm=27 单位）；P04.47 定位完成范围尽量小。</p>
+          <p>通信触发/到位：P09.06 需启用 DI25（bit9），P09.09 需启用 DO7/COIN（bit7）；P09.11 建议 ≥5s。</p>
+          <p>本页只写 P08.06/P08.08/P08.09 和 DI25 触发，不自动改 P00.05、P00.08、P08.04。改这些参数请在驱动器面板完成。</p>
+        </details>
+      </div>
+
+      <div class="section">
+        <h2>2. 测试参数</h2>
+        <div class="field"><label>单步位移 (mm)</label><input id="stepMm" type="number" min="0.001" step="0.001" value="0.3"></div>
+        <div class="field count"><label>步数</label>
+          <div class="inline"><input id="stepCount" type="number" min="1" max="1000" step="1" value="10">
+            <button class="quick" id="btn10">10</button><button class="quick" id="btn100">100</button>
+          </div>
+        </div>
+        <div class="field"><label>方向</label>
+          <select id="direction"><option value="-1" selected>下降 (−)</option><option value="1">上升 (+)</option></select>
+        </div>
+        <div class="field"><label>速度 (rpm)</label><input id="speedRpm" type="number" min="1" max="9000" step="1" value="200"></div>
+        <div class="field"><label>加减速 (ms)</label><input id="accelMs" type="number" min="0" max="65535" step="1" value="10"></div>
+        <div class="field"><label>每步停稳 (ms)</label><input id="dwellMs" type="number" min="0" max="10000" step="10" value="200"></div>
+        <div class="field"><label>单位 / mm</label><input id="unitsPerMm" type="number" min="0.001" step="0.001" value="90"></div>
+        <div class="field"><label>电机一圈 (mm)</label><input id="leadMm" type="number" min="0.001" step="0.001" value="4"></div>
+        <div class="field"><label>编码器计数/圈</label><input id="countsPerRev" type="number" min="1" step="1" value="131072"></div>
+        <div class="field"><label>允许最大行程 (mm)</label><input id="maxTravel" type="number" min="0.1" step="0.1" value="50"></div>
+        <div class="calc" id="calcHint"></div>
+        <div class="actions">
+          <button class="btn primary wide" id="btnStart" disabled>开始连续测试</button>
+          <button class="btn danger" id="btnStop" disabled>停止</button>
+          <button class="btn" id="btnSingle" disabled>单步测试</button>
+          <button class="btn ghost" id="btnClear">清空结果</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2>3. 外部量具（真实机械精度）</h2>
+        <p class="hint" style="margin-top:0;">伺服 P21.17 只能读电机编码器，不能代表丝杠/工作台的真实位置。最终累计精度请用千分表、高度规或激光位移计测量。</p>
+        <div class="external">
+          <div class="field"><label>起点读数 (mm)</label><input id="extStart" type="number" step="0.0001" placeholder="例如 0.0000"></div>
+          <div class="field"><label>终点读数 (mm)</label><input id="extEnd" type="number" step="0.0001" placeholder="例如 30.0000"></div>
+        </div>
+        <div class="actions" style="grid-template-columns:1fr;">
+          <button class="btn" id="btnExt">计算外部误差</button>
+        </div>
+        <div class="ext-result" id="extResult">填写起点/终点后计算：外部实际行程与目标行程的差值。</div>
+      </div>
+    </div>
+  </aside>
+
+  <section class="content">
+    <div class="panel">
+      <div class="topbar">
+        <div class="status"><div class="led" id="runLed"></div><span id="statusLine">待连接</span></div>
+        <div class="progress"><i id="progressBar"></i></div>
+        <div class="progress-text" id="progressText">0 / 0</div>
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="card"><span>目标累计</span><strong id="cardTarget">—</strong><small>步数 × 单步</small></div>
+      <div class="card"><span>反馈累计</span><strong id="cardFeedback">—</strong><small>P21.17 / 编码器</small></div>
+      <div class="card"><span>累计误差</span><strong id="cardCumErr">—</strong><small>反馈 − 目标</small></div>
+      <div class="card"><span>单步误差 σ</span><strong id="cardStepStd">—</strong><small>单步误差标准差</small></div>
+      <div class="card"><span>单步平均</span><strong id="cardStepMean">—</strong><small>实际 / 步</small></div>
+      <div class="card"><span>单步最大偏差</span><strong id="cardStepMax">—</strong><small>|误差| 最大值</small></div>
+      <div class="card"><span>外部终点误差</span><strong id="cardExternal">—</strong><small>外部量具</small></div>
+      <div class="card"><span>已完成 / 耗时</span><strong id="cardCount">—</strong><small id="cardDuration">—</small></div>
+    </div>
+
+    <div class="charts">
+      <div class="panel chart-box"><canvas id="chartCum"></canvas></div>
+      <div class="panel chart-box"><canvas id="chartStep"></canvas></div>
+    </div>
+
+    <div class="panel table-box">
+      <div class="table-head">
+        <h3>逐级数据</h3>
+        <span id="tableCaption">尚未开始</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>指令单位</th><th>指令累计 mm</th><th>反馈计数</th>
+              <th>反馈累计 mm</th><th>单步实际 mm</th><th>单步误差 µm</th>
+              <th>累计误差 µm</th><th>耗时 s</th><th>备注</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel log-box">
+      <div class="log-head"><h3>运行日志</h3><button class="quick" id="btnCsv" disabled>导出 CSV</button></div>
+      <div class="log" id="logBox"></div>
+    </div>
+
+    <footer>
+      安全提示：首次测试请先低速、小行程，确认限位和抱闸状态；0.3mm × 100 = 30mm，请确认平台行程足够。测试中点击“停止”会释放 DI25，但不会切断伺服使能。
+    </footer>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+/* ============================== 基础状态 ============================== */
+const $ = (id) => document.getElementById(id);
+const ui = {
+  serialLed: $('serialLed'), serialState: $('serialState'),
+  btnConnect: $('btnConnect'), btnDisconnect: $('btnDisconnect'),
+  slaveId: $('slaveId'), baudRate: $('baudRate'), dataFormat: $('dataFormat'),
+  btnSelfCheck: $('btnSelfCheck'), selfCheckBox: $('selfCheckBox'),
+  stepMm: $('stepMm'), stepCount: $('stepCount'), btn10: $('btn10'), btn100: $('btn100'),
+  direction: $('direction'), speedRpm: $('speedRpm'), accelMs: $('accelMs'),
+  dwellMs: $('dwellMs'), unitsPerMm: $('unitsPerMm'), leadMm: $('leadMm'),
+  countsPerRev: $('countsPerRev'), maxTravel: $('maxTravel'), calcHint: $('calcHint'),
+  btnStart: $('btnStart'), btnStop: $('btnStop'), btnSingle: $('btnSingle'), btnClear: $('btnClear'),
+  extStart: $('extStart'), extEnd: $('extEnd'), btnExt: $('btnExt'), extResult: $('extResult'),
+  runLed: $('runLed'), statusLine: $('statusLine'), progressBar: $('progressBar'), progressText: $('progressText'),
+  cardTarget: $('cardTarget'), cardFeedback: $('cardFeedback'), cardCumErr: $('cardCumErr'),
+  cardStepStd: $('cardStepStd'), cardStepMean: $('cardStepMean'), cardStepMax: $('cardStepMax'),
+  cardExternal: $('cardExternal'), cardCount: $('cardCount'), cardDuration: $('cardDuration'),
+  chartCum: $('chartCum'), chartStep: $('chartStep'),
+  tbody: $('tbody'), tableCaption: $('tableCaption'), logBox: $('logBox'), btnCsv: $('btnCsv')
+};
+
+const state = {
+  port: null,
+  reader: null,
+  writer: null,
+  connected: false,
+  checking: false,
+  running: false,
+  abort: false,
+  selfCheck: null,
+  selfCheckOk: false,
+  rows: [],
+  baselineCounts: null,
+  testStart: 0,
+  lastConfig: null,
+  txChain: Promise.resolve()
+};
+
+/* ============================== 通用工具 ============================== */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const fmt = (value, digits = 4) => Number.isFinite(value) ? Number(value).toFixed(digits) : '—';
+const fmtInt = (value) => Number.isFinite(value) ? Math.round(value).toLocaleString('zh-CN') : '—';
+const fmtSigned = (value, digits = 2) => {
+  if (!Number.isFinite(value)) return '—';
+  const rounded = Number(value).toFixed(digits);
+  if (Number(rounded) === 0) return (0).toFixed(digits);
+  return value > 0 ? '+' + rounded : rounded;
+};
+const nowText = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
+
+function log(message, type = 'info') {
+  const line = document.createElement('div');
+  line.className = 'log-line' + (type === 'info' ? '' : ' ' + type);
+  const t = document.createElement('span');
+  t.className = 't';
+  t.textContent = nowText();
+  line.appendChild(t);
+  line.appendChild(document.createTextNode(String(message)));
+  ui.logBox.appendChild(line);
+  while (ui.logBox.children.length > 500) ui.logBox.removeChild(ui.logBox.firstChild);
+  ui.logBox.scrollTop = ui.logBox.scrollHeight;
+}
+
+function setStatus(text, kind = '') {
+  ui.statusLine.textContent = text;
+  ui.statusLine.style.color = kind === 'error' ? 'var(--red)' : kind === 'ok' ? 'var(--green)' : 'var(--muted)';
+}
+
+function setRunLed(kind) {
+  ui.runLed.className = 'led' + (kind ? ' ' + kind : '');
+}
+
+function getSlave() {
+  const v = Math.round(Number(ui.slaveId.value));
+  if (!Number.isFinite(v) || v < 1 || v > 247) throw new Error('从站地址必须在 1~247');
+  return v;
+}
+
+function getSerialOptions() {
+  const format = ui.dataFormat.value;
+  return {
+    baudRate: Number(ui.baudRate.value),
+    dataBits: 8,
+    stopBits: format === '8N1' || format === '8E1' || format === '8O1' ? 1 : 2,
+    parity: format === '8E1' ? 'even' : format === '8O1' ? 'odd' : 'none',
+    bufferSize: 4096,
+    flowControl: 'none'
+  };
+}
+
+/* ============================== Modbus RTU ============================== */
+function crc16(bytes) {
+  let crc = 0xFFFF;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i];
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc & 1) ? ((crc >>> 1) ^ 0xA001) : (crc >>> 1);
+    }
+  }
+  return crc & 0xFFFF;
+}
+
+function withCrc(bytes) {
+  const c = crc16(bytes);
+  return Uint8Array.from([...bytes, c & 0xFF, (c >> 8) & 0xFF]);
+}
+
+function checkCrc(frame) {
+  if (frame.length < 4) return false;
+  const calc = crc16(frame.subarray(0, frame.length - 2));
+  return frame[frame.length - 2] === (calc & 0xFF) && frame[frame.length - 1] === ((calc >> 8) & 0xFF);
+}
+
+function hex8(v) { return '0x' + (v & 0xFF).toString(16).padStart(2, '0').toUpperCase(); }
+function u16hi(v) { return (v >>> 8) & 0xFF; }
+function u16lo(v) { return v & 0xFF; }
+
+function enqueueTx(fn) {
+  const run = state.txChain.then(fn, fn);
+  state.txChain = run.catch(() => {});
+  return run;
+}
+
+async function resetReader() {
+  const old = state.reader;
+  state.reader = null;
+  if (old) {
+    try { await old.cancel(); } catch (_) { /* ignore */ }
+    try { old.releaseLock(); } catch (_) { /* ignore */ }
+  }
+  if (state.port && state.port.readable && state.connected) {
+    try { state.reader = state.port.readable.getReader(); } catch (_) { state.reader = null; }
+  }
+}
+
+async function readExact(count, timeoutMs) {
+  if (!state.reader) throw new Error('串口读取器未就绪');
+  const result = new Uint8Array(count);
+  let offset = 0;
+  const deadline = performance.now() + timeoutMs;
+  while (offset < count) {
+    const remain = deadline - performance.now();
+    if (remain <= 0) throw new Error('响应超时');
+    let timer;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('TIMEOUT')), remain);
+    });
+    let chunk;
+    try {
+      chunk = await Promise.race([state.reader.read(), timeoutPromise]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!chunk || chunk.done) throw new Error('串口已断开');
+    const value = chunk.value;
+    if (!value || !value.length) continue;
+    const take = Math.min(value.length, count - offset);
+    result.set(value.subarray(0, take), offset);
+    offset += take;
+  }
+  return result;
+}
+
+async function serialTx(request, expectedLen, timeoutMs = 800) {
+  return enqueueTx(async () => {
+    if (!state.connected || !state.port || !state.writer) throw new Error('串口未连接');
+    await sleep(5); // 3.5 字符静默，9600 8N2 约 3.65ms
+    await state.writer.write(request);
+    try {
+      return await readExact(expectedLen, timeoutMs);
+    } catch (err) {
+      await resetReader();
+      throw err;
+    }
+  });
+}
+
+async function readRegisters(address, count = 1) {
+  const slave = getSlave();
+  const request = withCrc([slave, 0x03, u16hi(address), u16lo(address), u16hi(count), u16lo(count)]);
+  const response = await serialTx(request, 5 + count * 2, 900);
+  if (!checkCrc(response)) {
+    await resetReader();
+    throw new Error('CRC 校验失败');
+  }
+  if (response[0] !== slave) throw new Error(`从站地址不匹配: ${response[0]}`);
+  if (response[1] & 0x80) throw new Error(`Modbus 异常码 ${response[2]}`);
+  if (response[1] !== 0x03) throw new Error(`功能码异常: ${response[1]}`);
+  if (response[2] !== count * 2) throw new Error(`字节数异常: ${response[2]}`);
+  const words = [];
+  for (let i = 0; i < count; i++) words.push((response[3 + i * 2] << 8) | response[4 + i * 2]);
+  return words;
+}
+
+async function writeRegister(address, value) {
+  const slave = getSlave();
+  const v = value & 0xFFFF;
+  const request = withCrc([slave, 0x06, u16hi(address), u16lo(address), u16hi(v), u16lo(v)]);
+  const response = await serialTx(request, 8, 900);
+  if (!checkCrc(response)) {
+    await resetReader();
+    throw new Error('CRC 校验失败');
+  }
+  if (response[0] !== slave) throw new Error(`从站地址不匹配: ${response[0]}`);
+  if (response[1] & 0x80) throw new Error(`Modbus 异常码 ${response[2]}`);
+  if (response[1] !== 0x06) throw new Error(`功能码异常: ${response[1]}`);
+  return true;
+}
+
+async function writeRegisters(address, values) {
+  const slave = getSlave();
+  const count = values.length;
+  const bytes = [slave, 0x10, u16hi(address), u16lo(address), u16hi(count), u16lo(count), count * 2];
+  for (const value of values) {
+    const v = value & 0xFFFF;
+    bytes.push(u16hi(v), u16lo(v));
+  }
+  const request = withCrc(bytes);
+  const response = await serialTx(request, 8, 900);
+  if (!checkCrc(response)) {
+    await resetReader();
+    throw new Error('CRC 校验失败');
+  }
+  if (response[0] !== slave) throw new Error(`从站地址不匹配: ${response[0]}`);
+  if (response[1] & 0x80) throw new Error(`Modbus 异常码 ${response[2]}`);
+  if (response[1] !== 0x10) throw new Error(`功能码异常: ${response[1]}`);
+  return true;
+}
+
+async function retry(label, fn, retries = 2) {
+  let lastError;
+  for (let i = 0; i <= retries; i++) {
+    try { return await fn(); }
+    catch (err) {
+      lastError = err;
+      if (i < retries) {
+        log(`${label}失败，重试 ${i + 1}/${retries}: ${err.message}`, 'warn');
+        await sleep(60);
+      }
+    }
+  }
+  throw lastError;
+}
+
+async function readU16(address) {
+  return (await readRegisters(address, 1))[0];
+}
+
+/* 32 位参数：按驱动器实测/工程约定，低字在前、高字在后 */
+async function readU32(address) {
+  const words = await readRegisters(address, 2);
+  return ((words[0] & 0xFFFF) | ((words[1] & 0xFFFF) << 16)) >>> 0;
+}
+async function readS32(address) {
+  const u = await readU32(address);
+  return u > 0x7FFFFFFF ? u - 0x100000000 : u;
+}
+async function writeS32(address, value) {
+  const u = value >>> 0;
+  return writeRegisters(address, [u & 0xFFFF, (u >>> 16) & 0xFFFF]);
+}
+async function readFeedbackCounts() {
+  return retry('读 P21.17 反馈', () => readS32(paddr(21, 17)));
+}
+async function readSingleTurn() {
+  return retry('读 P21.34 单圈', () => readU32(paddr(21, 34)));
+}
+async function readCoinStatus() {
+  return retry('读 0x3688 状态', () => readU16(0x3688));
+}
+
+/* 参数地址规则：组号左移 8 位 + 组内偏移量（均为十进制） */
+function paddr(group, offset) {
+  return ((group << 8) | offset) & 0xFFFF;
+}
+
+/* ============================== 串口连接 ============================== */
+function refreshButtons() {
+  const supported = !!navigator.serial;
+  const busy = state.running || state.checking;
+  ui.btnConnect.disabled = !supported || state.connected || busy;
+  ui.btnDisconnect.disabled = !state.connected || busy;
+  ui.btnSelfCheck.disabled = !state.connected || busy;
+  ui.btnStart.disabled = !state.connected || busy;
+  ui.btnSingle.disabled = !state.connected || busy;
+  ui.btnStop.disabled = !state.running;
+  ui.btnClear.disabled = busy;
+  ui.btnCsv.disabled = !state.rows.length || state.running;
+  [ui.slaveId, ui.baudRate, ui.dataFormat].forEach((el) => { el.disabled = state.connected || busy; });
+  ui.serialLed.className = 'led' + (state.connected ? ' on' : '');
+  ui.serialState.textContent = state.connected ? '串口已连接' : '未连接';
+  ui.serialState.style.color = state.connected ? 'var(--green)' : 'var(--muted)';
+  ui.btnConnect.textContent = state.connected ? '已连接' : '连接串口';
+}
+
+async function connectSerial() {
+  if (!navigator.serial) {
+    alert('当前浏览器不支持 Web Serial。请使用 Chrome 或 Edge，并通过 http://localhost 或 https 打开本页。');
+    return;
+  }
+  if (!window.isSecureContext) {
+    alert('当前不是安全上下文。请通过 http://localhost 或 https 打开本页，不要直接双击 file:// 打开。');
+    return;
+  }
+  try {
+    log('等待选择串口…');
+    const port = await navigator.serial.requestPort();
+    const opts = getSerialOptions();
+    await port.open(opts);
+    state.port = port;
+    state.reader = port.readable.getReader();
+    state.writer = port.writable.getWriter();
+    state.connected = true;
+    state.selfCheck = null;
+    state.selfCheckOk = false;
+    const info = port.getInfo ? port.getInfo() : {};
+    log(`串口已打开：${opts.baudRate} bps，8${opts.parity === 'none' ? 'N' : opts.parity === 'even' ? 'E' : 'O'}${opts.stopBits}${info.usbVendorId ? `，USB ${info.usbVendorId.toString(16)}:${(info.usbProductId || 0).toString(16)}` : ''}`, 'ok');
+    setStatus('串口已连接，请自检', 'ok');
+    ui.selfCheckBox.textContent = '尚未自检。点击“读取参数 / 自检”。';
+    refreshButtons();
+  } catch (err) {
+    log('打开串口失败：' + err.message, 'error');
+    setStatus('串口打开失败', 'error');
+    await disconnectSerial(true);
+  }
+}
+
+async function disconnectSerial(silent = false) {
+  if (state.running) return;
+  state.connected = false; // 先置为未连接，resetReader 才不会重新获取 reader
+  try {
+    if (state.writer) {
+      try { state.writer.releaseLock(); } catch (_) {}
+      state.writer = null;
+    }
+    await resetReader();
+    if (state.port) {
+      try { await state.port.close(); } catch (_) {}
+    }
+  } catch (err) {
+    if (!silent) log('断开时出现异常：' + err.message, 'warn');
+  }
+  state.port = null;
+  state.reader = null;
+  state.writer = null;
+  state.selfCheck = null;
+  state.selfCheckOk = false;
+  refreshButtons();
+  setStatus('未连接');
+  setRunLed('');
+  if (!silent) log('串口已断开');
+}
+
+/* ============================== 自检 ============================== */
+const PARAM_DEFS = [
+  { key: 'p0005', label: 'P00.05 位置指令来源', group: 0, off: 5, width: 16, signed: false },
+  { key: 'p0008', label: 'P00.08 一圈指令数', group: 0, off: 8, width: 32, signed: false },
+  { key: 'p0800', label: 'P08.00 多段执行方式', group: 8, off: 0, width: 16, signed: false },
+  { key: 'p0801', label: 'P08.01 起始段', group: 8, off: 1, width: 16, signed: false },
+  { key: 'p0802', label: 'P08.02 结束段', group: 8, off: 2, width: 16, signed: false },
+  { key: 'p0804', label: 'P08.04 指令类型', group: 8, off: 4, width: 16, signed: false },
+  { key: 'p0805', label: 'P08.05 等待时间单位', group: 8, off: 5, width: 16, signed: false },
+  { key: 'p0806', label: 'P08.06 第1段位移', group: 8, off: 6, width: 32, signed: true },
+  { key: 'p0808', label: 'P08.08 第1段速度', group: 8, off: 8, width: 16, signed: false },
+  { key: 'p0809', label: 'P08.09 加减速时间', group: 8, off: 9, width: 16, signed: false },
+  { key: 'p0906', label: 'P09.06 通信DI使能2', group: 9, off: 6, width: 16, signed: false },
+  { key: 'p0909', label: 'P09.09 通信DO使能1', group: 9, off: 9, width: 16, signed: false },
+  { key: 'p0911', label: 'P09.11 命令保持时间', group: 9, off: 11, width: 16, signed: false },
+  { key: 'p0447', label: 'P04.47 定位完成范围', group: 4, off: 47, width: 16, signed: false },
+  { key: 'p0448', label: 'P04.48 定位完成输出', group: 4, off: 48, width: 16, signed: false },
+  { key: 'p0449', label: 'P04.49 定位完成保持', group: 4, off: 49, width: 16, signed: false },
+  { key: 'p2117', label: 'P21.17 反馈脉冲计数器', group: 21, off: 17, width: 32, signed: true },
+  { key: 'p2134', label: 'P21.34 单圈编码器位置', group: 21, off: 34, width: 32, signed: false }
+];
+
+async function readDefParam(def) {
+  const address = paddr(def.group, def.off);
+  if (def.width === 32) return def.signed ? readS32(address) : readU32(address);
+  return readU16(address);
+}
+
+async function runSelfCheck() {
+  if (!state.connected || state.running || state.checking) return;
+  state.checking = true;
+  ui.btnSelfCheck.disabled = true;
+  state.selfCheck = null;
+  state.selfCheckOk = false;
+  setStatus('正在读取驱动器参数…');
+  log('开始自检：读取 P00/P08/P09/P04/P21 参数');
+  const values = {};
+  const errors = [];
+  const warns = [];
+  try {
+    for (const def of PARAM_DEFS) {
+      try {
+        values[def.key] = await retry(def.label, () => readDefParam(def), 1);
+      } catch (err) {
+        values[def.key] = null;
+        log(`${def.label} 读取失败：${err.message}`, 'warn');
+      }
+    }
+    try { values.status = await readCoinStatus(); } catch (_) { values.status = null; }
+    try { values.feedback = await readFeedbackCounts(); } catch (_) { values.feedback = null; }
+    try { values.single = await readSingleTurn(); } catch (_) { values.single = null; }
+
+    if (values.p0005 !== null && values.p0005 !== 2) errors.push('P00.05 不是 2（内部位置指令），当前为 ' + values.p0005 + '。');
+    if (values.p0005 === null) errors.push('P00.05 读取失败，无法确认内部位置指令模式；请检查通信后重试。');
+    if (values.p0804 !== null && values.p0804 !== 0) errors.push('P08.04 不是 0（相对位置），当前为 ' + values.p0804 + '；累计测试会失败。');
+    if (values.p0804 === null) errors.push('P08.04 读取失败，无法确认相对位置模式；请检查通信后重试。');
+    if (values.p0800 !== null && values.p0800 !== 0 && values.p0800 !== 4) warns.push('P08.00 当前为 ' + values.p0800 + '，不是 0/4；请确认实际执行的是第 1 段。');
+    if (values.p0801 !== null && values.p0801 !== 1) errors.push('P08.01 起始段不是 1，当前为 ' + values.p0801 + '；本页只设置第 1 段。');
+    if (values.p0802 !== null && values.p0802 !== 1) errors.push('P08.02 结束段不是 1，当前为 ' + values.p0802 + '；本页只设置第 1 段。');
+    if (values.p0801 === null || values.p0802 === null) warns.push('P08.01/P08.02 读取失败，请手动确认起始段和结束段都是 1。');
+    if (values.p0447 !== null && values.p0447 > 100) warns.push('P04.47 定位完成范围 = ' + values.p0447 + ' P，较大；COIN 可能提前，建议精度测试时调小。');
+    if (values.p0448 !== null && values.p0448 === 0) warns.push('P04.48 定位完成输出为 0；COIN 只看位置偏差，可能不是“指令为 0 且到位”。');
+    if (values.p0906 !== null && (values.p0906 & 0x0200) === 0) warns.push('P09.06 的 bit9 未启用，DI25 通信触发可能无效；请确认通信 DI25 已使能。');
+    if (values.p0909 !== null && (values.p0909 & 0x0080) === 0) warns.push('P09.09 的 bit7 未启用，0x3688 可能读不到 COIN(DO7)；测试会用位置稳定兜底。');
+    if (values.p0911 !== null && values.p0911 < 1) warns.push('P09.11 命令保持时间较短（0 表示 0.5s），长时间运动可能中途丢失 DI25。');
+
+    const lead = Number(ui.leadMm.value);
+    if (values.p0008 !== null && values.p0008 > 0 && Number.isFinite(lead) && lead > 0) {
+      const computed = values.p0008 / lead;
+      values.unitsFromP0008 = computed;
+      if (computed > 0 && computed <= 100000) {
+        const current = Number(ui.unitsPerMm.value);
+        if (Number.isFinite(current) && Math.abs(current - computed) > Math.max(0.0001, current * 0.0005)) {
+          ui.unitsPerMm.value = Number(computed.toFixed(6));
+          log(`按 P00.08=${values.p0008} 自动换算：${Number(computed.toFixed(6))} 单位/mm（原输入 ${current}）`, 'warn');
+        }
+      } else {
+        warns.push(`按 P00.08=${values.p0008} 算出的单位/mm 异常，请手动确认。`);
+      }
+    } else if (values.p0008 === 0) {
+      warns.push('P00.08=0，使用电子齿轮比；本页无法自动换算单位/mm，请手动确认。');
+    } else if (values.p0008 === null) {
+      warns.push('P00.08 读取失败，请手动确认单位/mm。');
+    }
+
+    if (values.feedback === null) errors.push('P21.17 反馈位置读取失败，无法记录实际位移。');
+    if (values.status !== null && (values.status & 128) === 0) warns.push('0x3688 当前未置位 COIN（bit7/128）；如果运动正常，可能是 DO7 未使能或状态位不同。');
+
+    state.selfCheck = { values, errors, warns, at: new Date() };
+    state.selfCheckOk = errors.length === 0;
+    renderSelfCheck();
+    if (errors.length) {
+      setStatus('自检未通过，请先处理错误', 'error');
+      log('自检未通过：' + errors.join('；'), 'error');
+    } else {
+      setStatus('自检通过，可以开始测试', 'ok');
+      log('自检通过。P00.08=' + (values.p0008 ?? '—') + '，P21.17=' + (values.feedback ?? '—') + '，0x3688=' + (values.status ?? '—'), 'ok');
+    }
+    updateCalc();
+  } catch (err) {
+    log('自检异常：' + err.message, 'error');
+    setStatus('自检异常', 'error');
+  } finally {
+    state.checking = false;
+    refreshButtons();
+  }
+}
+
+function renderSelfCheck() {
+  if (!state.selfCheck) { ui.selfCheckBox.textContent = '尚未自检。'; return; }
+  const { values, errors, warns } = state.selfCheck;
+  const names = {};
+  PARAM_DEFS.forEach((d) => { names[d.key] = d.label; });
+  const items = [
+    ['P00.05 位置指令来源', values.p0005],
+    ['P00.08 一圈指令数', values.p0008],
+    ['P08.00 多段执行方式', values.p0800],
+    ['P08.01 起始段', values.p0801],
+    ['P08.02 结束段', values.p0802],
+    ['P08.04 指令类型', values.p0804],
+    ['P08.06 第1段位移', values.p0806],
+    ['P08.08 第1段速度', values.p0808],
+    ['P08.09 加减速', values.p0809],
+    ['P09.06 通信DI使能2', values.p0906],
+    ['P09.09 通信DO使能1', values.p0909],
+    ['P09.11 命令保持', values.p0911],
+    ['P04.47 定位范围', values.p0447],
+    ['P04.48 定位输出', values.p0448],
+    ['P21.17 反馈计数', values.feedback],
+    ['P21.34 单圈位置', values.single],
+    ['0x3688 DO 状态', values.status === null ? null : values.status + ' / 0x' + (values.status & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')]
+  ];
+  const grid = document.createElement('div');
+  grid.className = 'check-grid';
+  for (const [label, value] of items) {
+    const k = document.createElement('div');
+    k.textContent = label;
+    const v = document.createElement('div');
+    v.className = 'v';
+    v.textContent = value === null || value === undefined ? '读取失败' : (Number.isFinite(value) ? fmtInt(value) : String(value));
+    grid.appendChild(k); grid.appendChild(v);
+  }
+  ui.selfCheckBox.innerHTML = '';
+  ui.selfCheckBox.appendChild(grid);
+  if (values.unitsFromP0008) {
+    const note = document.createElement('div');
+    note.className = 'notice ok';
+    note.textContent = `按 P00.08 换算：${Number(values.unitsFromP0008.toFixed(4))} 单位/mm；0.3mm = ${Math.round(0.3 * values.unitsFromP0008)} 单位。`;
+    ui.selfCheckBox.appendChild(note);
+  }
+  for (const msg of errors) {
+    const div = document.createElement('div');
+    div.className = 'notice error';
+    div.textContent = '错误：' + msg;
+    ui.selfCheckBox.appendChild(div);
+  }
+  for (const msg of warns) {
+    const div = document.createElement('div');
+    div.className = 'notice warn';
+    div.textContent = '注意：' + msg;
+    ui.selfCheckBox.appendChild(div);
+  }
+  if (!errors.length && !warns.length) {
+    const div = document.createElement('div');
+    div.className = 'notice ok';
+    div.textContent = '关键参数正常。';
+    ui.selfCheckBox.appendChild(div);
+  }
+}
+
+/* ============================== 配置与计算 ============================== */
+function readConfig(single = false) {
+  const stepMm = Number(ui.stepMm.value);
+  const count = single ? 1 : Math.round(Number(ui.stepCount.value));
+  const direction = Number(ui.direction.value);
+  const speedRpm = Number(ui.speedRpm.value);
+  const accelMs = Number(ui.accelMs.value);
+  const dwellMs = Number(ui.dwellMs.value);
+  const unitsPerMm = Number(ui.unitsPerMm.value);
+  const leadMm = Number(ui.leadMm.value);
+  const countsPerRev = Number(ui.countsPerRev.value);
+  const maxTravel = Number(ui.maxTravel.value);
+  const stepUnits = Math.round(stepMm * unitsPerMm);
+  const cmdStepMm = stepUnits / unitsPerMm;
+  const expectedCounts = cmdStepMm * countsPerRev / leadMm;
+  const moveMs = cmdStepMm / (speedRpm * leadMm / 60) * 1000;
+  const accelEachMs = accelMs * (speedRpm / 1000);
+  const expectedMoveMs = moveMs + 2 * accelEachMs + 20;
+  const timeoutMs = Math.max(2000, expectedMoveMs * 4 + 1000);
+  const targetMm = count * stepMm;
+  const cmdTotalMm = count * cmdStepMm;
+  const estTotalS = count * ((expectedMoveMs + dwellMs + 80) / 1000);
+  return {
+    stepMm, count, direction, speedRpm, accelMs, dwellMs, unitsPerMm, leadMm,
+    countsPerRev, maxTravel, stepUnits, cmdStepMm, expectedCounts, moveMs,
+    expectedMoveMs, timeoutMs, targetMm, cmdTotalMm, estTotalS
+  };
+}
+
+function validateConfig(cfg) {
+  if (![cfg.stepMm, cfg.count, cfg.direction, cfg.speedRpm, cfg.accelMs, cfg.dwellMs,
+        cfg.unitsPerMm, cfg.leadMm, cfg.countsPerRev, cfg.maxTravel].every(Number.isFinite)) {
+    return { ok: false, msg: '测试参数有空值或非数字，请检查。' };
+  }
+  if (cfg.stepMm <= 0) return { ok: false, msg: '单步位移必须大于 0。' };
+  if (cfg.count < 1 || cfg.count > 1000) return { ok: false, msg: '步数必须在 1~1000。' };
+  if (cfg.speedRpm < 1 || cfg.speedRpm > 9000) return { ok: false, msg: '速度必须在 1~9000 rpm。' };
+  if (cfg.accelMs < 0 || cfg.accelMs > 65535) return { ok: false, msg: '加减速时间必须在 0~65535 ms。' };
+  if (cfg.dwellMs < 0 || cfg.dwellMs > 10000) return { ok: false, msg: '停稳时间必须在 0~10000 ms。' };
+  if (cfg.unitsPerMm <= 0) return { ok: false, msg: '单位/mm 必须大于 0。' };
+  if (cfg.leadMm <= 0) return { ok: false, msg: '电机一圈位移必须大于 0。' };
+  if (cfg.countsPerRev < 1) return { ok: false, msg: '编码器计数/圈必须大于 0。' };
+  if (cfg.maxTravel <= 0) return { ok: false, msg: '允许最大行程必须大于 0。' };
+  if (cfg.stepUnits < 1) return { ok: false, msg: '单步换算后不足 1 个指令单位；请增大单步或单位/mm。' };
+  if (Math.abs(cfg.stepMm * cfg.count) > cfg.maxTravel + 1e-9) {
+    return { ok: false, msg: `目标累计 ${fmt(cfg.stepMm * cfg.count, 3)} mm 超过允许最大行程 ${fmt(cfg.maxTravel, 3)} mm。` };
+  }
+  return { ok: true, msg: '' };
+}
+
+function updateCalc() {
+  const stepMm = Number(ui.stepMm.value);
+  const count = Math.round(Number(ui.stepCount.value));
+  const unitsPerMm = Number(ui.unitsPerMm.value);
+  const leadMm = Number(ui.leadMm.value);
+  const countsPerRev = Number(ui.countsPerRev.value);
+  const speedRpm = Number(ui.speedRpm.value);
+  if (![stepMm, count, unitsPerMm, leadMm, countsPerRev, speedRpm].every(Number.isFinite) ||
+      stepMm <= 0 || count <= 0 || unitsPerMm <= 0 || leadMm <= 0 || countsPerRev <= 0 || speedRpm <= 0) {
+    ui.calcHint.textContent = '请填写有效的测试参数。';
+    return;
+  }
+  const stepUnits = Math.round(stepMm * unitsPerMm);
+  const cmdStep = stepUnits / unitsPerMm;
+  const target = stepMm * count;
+  const cmdTotal = cmdStep * count;
+  const resolutionUm = 1000 / unitsPerMm;
+  const encoderUm = leadMm * 1000 / countsPerRev;
+  const moveMs = cmdStep / (speedRpm * leadMm / 60) * 1000;
+  const lines = [
+    `<b>${fmt(stepMm, 4)} mm</b> → <b>${stepUnits}</b> 个指令单位（单位分辨率 ${fmt(resolutionUm, 3)} µm）`,
+    `${count} 步目标 <b>${fmt(target, 3)} mm</b>；指令累计 ${fmt(cmdTotal, 4)} mm`,
+    `编码器理论 ${fmt(cmdStep * countsPerRev / leadMm, 1)} 计数/步；编码器分辨率 ${fmt(encoderUm, 4)} µm`,
+    `理论运动 ${fmt(moveMs, 1)} ms/步（不含加减速/停稳）`
+  ];
+  if (Math.abs(cmdStep - stepMm) > 1e-9) {
+    lines.push(`<span class="warn">注意：指令量化后单步为 ${fmt(cmdStep, 4)} mm，与输入 ${fmt(stepMm, 4)} mm 不一致。</span>`);
+  }
+  if (unitsPerMm !== 90) {
+    lines.push(`<span class="warn">单位/mm 不是 90；请确认与 P00.08 一致。</span>`);
+  }
+  ui.calcHint.innerHTML = lines.join('<br>');
+  updateExternal();
+}
+
+/* ============================== 测试流程 ============================== */
+async function startTest(single = false) {
+  if (state.running || state.checking) return;
+  if (!state.connected) { alert('请先连接串口。'); return; }
+  if (!state.selfCheck) {
+    await runSelfCheck();
+  }
+  if (!state.selfCheckOk) {
+    alert('自检未通过，请先处理左侧红色错误。');
+    return;
+  }
+  // 自检可能按 P00.08 自动更新 unitsPerMm，因此配置必须在自检之后读取
+  const cfg = readConfig(single);
+  const valid = validateConfig(cfg);
+  if (!valid.ok) {
+    alert(valid.msg);
+    log(valid.msg, 'error');
+    return;
+  }
+  const modeText = single ? '单步' : '连续';
+  const confirmed = confirm(
+    `${modeText}测试将执行：\n\n` +
+    `单步 ${fmt(cfg.stepMm, 4)} mm × ${cfg.count} 步\n` +
+    `目标累计 ${fmt(cfg.targetMm, 3)} mm\n` +
+    `指令单位 ${cfg.stepUnits} / 步（${cfg.direction < 0 ? '下降' : '上升'}）\n` +
+    `速度 ${cfg.speedRpm} rpm，加减速 ${cfg.accelMs} ms\n` +
+    `预计 ${fmt(cfg.estTotalS, 1)} s\n\n` +
+    `请确认已离开限位、平台行程足够、伺服已使能。\n继续？`
+  );
+  if (!confirmed) return;
+
+  clearResults();
+  state.lastConfig = cfg;
+  state.running = true;
+  state.abort = false;
+  state.testStart = performance.now();
+  setRunLed('run');
+  refreshButtons();
+  updateProgress(0, cfg.count);
+  setStatus(`运行中：0 / ${cfg.count}`);
+  log(`开始测试：${cfg.count} 步 × ${fmt(cfg.stepMm, 4)} mm，${cfg.stepUnits} 单位/步，${cfg.speedRpm} rpm，${cfg.direction < 0 ? '下降' : '上升'}`);
+
+  let runError = null;
+  let wasAborted = false;
+  try {
+    await runTest(cfg);
+  } catch (err) {
+    runError = err.message;
+    log('测试中止：' + err.message, 'error');
+    setStatus('测试中止：' + err.message, 'error');
+  } finally {
+    wasAborted = state.abort;
+    try { await releaseTriggerSafe(); } catch (_) {}
+    state.running = false;
+    state.abort = false;
+    setRunLed('');
+    refreshButtons();
+    updateStats();
+    drawCharts();
+    updateExternal();
+    if (state.rows.length) {
+      const last = state.rows[state.rows.length - 1];
+      const tail = wasAborted ? '已停止，' : runError ? '测试中止，' : '测试完成，';
+      const kind = wasAborted ? 'error' : runError ? 'error' : 'ok';
+      setStatus(`${tail}完成 ${last.i} 步，累计误差 ${fmtSigned(last.cumErrUm, 2)} µm`, kind);
+      log(`${tail}完成 ${last.i} 步；目标 ${fmt(last.targetCumMm, 3)} mm，反馈 ${fmt(last.actualCumMm, 4)} mm，累计误差 ${fmtSigned(last.cumErrUm, 2)} µm`, runError ? 'warn' : 'ok');
+    } else {
+      setStatus('测试失败，无有效数据', 'error');
+    }
+  }
+}
+
+async function runTest(cfg) {
+  const signedStepUnits = cfg.direction * cfg.stepUnits;
+  let baseline = await readFeedbackCounts();
+  state.baselineCounts = baseline;
+  log(`起点反馈 P21.17 = ${fmtInt(baseline)} counts；P21.34 = ${fmtInt(await readSingleTurn().catch(() => NaN))}`, 'info');
+  let prev = baseline;
+  let cumCounts = 0;
+  let cumCmdUnits = 0;
+
+  for (let i = 1; i <= cfg.count; i++) {
+    if (state.abort) throw new Error('用户停止');
+    updateProgress(i - 1, cfg.count);
+    setStatus(`运行中：第 ${i} / ${cfg.count} 步`);
+    ui.progressText.textContent = `${i - 1} / ${cfg.count}`;
+
+    await retry('写 P08.08 速度', () => writeRegister(0x0808, cfg.speedRpm));
+    await retry('写 P08.09 加减速', () => writeRegister(0x0809, cfg.accelMs));
+    await retry('写 P08.06 位移', () => writeS32(0x0806, signedStepUnits));
+
+    const before = prev;
+    let motion = null;
+    try {
+      await retry('写 DI25 触发', () => writeRegister(0x3608, 0x0200));
+      motion = await waitForMotion(before, cfg.expectedCounts, cfg.timeoutMs, cfg.expectedMoveMs);
+    } finally {
+      await releaseTriggerSafe();
+    }
+
+    if (cfg.dwellMs > 0) await sleep(cfg.dwellMs);
+    const cur = await readStableFeedback();
+    const delta = cur - prev;
+    prev = cur;
+    cumCounts += delta;
+    cumCmdUnits += signedStepUnits;
+
+    const actualStepMm = Math.abs(delta) * cfg.leadMm / cfg.countsPerRev;
+    const actualCumMm = Math.abs(cumCounts) * cfg.leadMm / cfg.countsPerRev;
+    const cmdCumMm = Math.abs(cumCmdUnits / cfg.unitsPerMm);
+    const targetCumMm = i * cfg.stepMm;
+    const stepErrUm = (actualStepMm - cfg.stepMm) * 1000;
+    const cumErrUm = (actualCumMm - targetCumMm) * 1000;
+    const elapsedS = (performance.now() - state.testStart) / 1000;
+    const note = motion && motion.fallback ? 'COIN未置位，按位置稳定结束' : '';
+
+    state.rows.push({
+      i, signedStepUnits, cmdCumMm, targetCumMm, feedback: cur, cumCounts,
+      actualStepMm, actualCumMm, stepErrUm, cumErrUm, elapsedS, note
+    });
+
+    renderTable();
+    updateStats();
+    drawCharts();
+    updateExternal();
+    updateProgress(i, cfg.count);
+    ui.progressText.textContent = `${i} / ${cfg.count}`;
+    log(`#${i} 反馈 ${fmtInt(cur)}（Δ${fmtInt(delta)}）；单步 ${fmt(actualStepMm, 5)} mm，误差 ${fmtSigned(stepErrUm, 2)} µm；累计 ${fmt(actualCumMm, 5)} mm，累计误差 ${fmtSigned(cumErrUm, 2)} µm${note ? '；' + note : ''}`,
+      Math.abs(stepErrUm) > Math.max(5, cfg.stepMm * 1000 * 0.02) ? 'warn' : 'info');
+  }
+}
+
+async function waitForMotion(startCounts, expectedCounts, timeoutMs, expectedMoveMs) {
+  const t0 = performance.now();
+  let lastStatus = null;
+  let lastFeedback = startCounts;
+  let stable = 0;
+  let lastKeepAlive = 0;
+  const minDelta = Math.max(3, Math.abs(expectedCounts) * 0.1);
+  while (performance.now() - t0 < timeoutMs) {
+    if (state.abort) throw new Error('用户停止');
+    const status = await readCoinStatus();
+    lastStatus = status;
+    const done = (status & 128) !== 0;
+    const counts = await readFeedbackCounts();
+    const moved = Math.abs(counts - startCounts);
+    if (Math.abs(counts - lastFeedback) <= 1) stable++; else stable = 0;
+    lastFeedback = counts;
+
+    if (done && moved >= minDelta) {
+      return { status, counts, fallback: false };
+    }
+    const elapsed = performance.now() - t0;
+    // 某些配置下 DO7 未映射到 bit7；位置已移动且稳定时，允许按位置稳定结束
+    if (!done && moved >= minDelta && stable >= 4 && elapsed > expectedMoveMs * 1.5 + 100) {
+      return { status, counts, fallback: true };
+    }
+    // P09.11 通信命令保持时间：仅在“尚未到位”的长时间运动里重写 DI25，避免到位后重复触发
+    if (!done && elapsed - lastKeepAlive > 700) {
+      try { await writeRegister(0x3608, 0x0200); } catch (_) {}
+      lastKeepAlive = elapsed;
+    }
+    await sleep(10);
+  }
+  throw new Error(`等待到位超时（status=${lastStatus}，反馈=${lastFeedback}，起点=${startCounts}）`);
+}
+
+async function readStableFeedback() {
+  let prev = await readFeedbackCounts();
+  for (let i = 0; i < 5; i++) {
+    await sleep(50);
+    const cur = await readFeedbackCounts();
+    if (Math.abs(cur - prev) <= 1) return cur;
+    prev = cur;
+  }
+  return prev;
+}
+
+async function releaseTriggerSafe() {
+  if (!state.connected) return;
+  try { await writeRegister(0x3608, 0x0000); } catch (err) { log('释放 DI25 失败：' + err.message, 'warn'); }
+}
+
+/* ============================== 结果与统计 ============================== */
+function updateProgress(done, total) {
+  const pct = total > 0 ? Math.max(0, Math.min(100, done / total * 100)) : 0;
+  ui.progressBar.style.width = pct + '%';
+  ui.progressText.textContent = `${done} / ${total}`;
+}
+
+function clearResults() {
+  state.rows = [];
+  state.baselineCounts = null;
+  state.testStart = 0;
+  renderTable();
+  updateStats();
+  drawCharts();
+  updateProgress(0, Math.max(0, Math.round(Number(ui.stepCount.value) || 0)));
+  ui.tableCaption.textContent = '尚未开始';
+  ui.extStart.value = '';
+  ui.extEnd.value = '';
+  updateExternal();
+  log('结果已清空');
+}
+
+function renderTable() {
+  const frag = document.createDocumentFragment();
+  for (const r of state.rows) {
+    const tr = document.createElement('tr');
+    const values = [
+      r.i, fmtInt(r.signedStepUnits), fmt(r.cmdCumMm, 4), fmtInt(r.feedback),
+      fmt(r.actualCumMm, 5), fmt(r.actualStepMm, 5), fmtSigned(r.stepErrUm, 2),
+      fmtSigned(r.cumErrUm, 2), fmt(r.elapsedS, 2), r.note || ''
+    ];
+    values.forEach((value, index) => {
+      const td = document.createElement('td');
+      td.textContent = value;
+      if ((index === 6 || index === 7) && Math.abs(Number(index === 6 ? r.stepErrUm : r.cumErrUm)) > 5) td.classList.add('bad');
+      tr.appendChild(td);
+    });
+    frag.appendChild(tr);
+  }
+  ui.tbody.innerHTML = '';
+  ui.tbody.appendChild(frag);
+  const scroller = ui.tbody.parentElement;
+  scroller.scrollTop = scroller.scrollHeight;
+  if (state.rows.length) {
+    const last = state.rows[state.rows.length - 1];
+    ui.tableCaption.textContent = `起点 ${fmtInt(state.baselineCounts)} counts · 已完成 ${last.i} 步 · 反馈累计 ${fmt(last.actualCumMm, 5)} mm`;
+  }
+}
+
+function stepStats() {
+  const rows = state.rows;
+  if (!rows.length) return null;
+  const errors = rows.map((r) => r.stepErrUm);
+  const n = errors.length;
+  const mean = errors.reduce((a, b) => a + b, 0) / n;
+  const variance = n > 1 ? errors.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1) : 0;
+  const std = Math.sqrt(variance);
+  const maxAbs = errors.reduce((a, b) => Math.max(a, Math.abs(b)), 0);
+  const meanStep = rows.reduce((a, r) => a + r.actualStepMm, 0) / n;
+  return { n, mean, std, maxAbs, meanStep, last: rows[n - 1] };
+}
+
+function updateStats() {
+  const cfg = state.lastConfig || readConfig(false);
+  const stats = stepStats();
+  if (!stats) {
+    [ui.cardTarget, ui.cardFeedback, ui.cardCumErr, ui.cardStepStd, ui.cardStepMean, ui.cardStepMax, ui.cardCount].forEach((el) => {
+      el.textContent = '—';
+      el.className = '';
+    });
+    ui.cardDuration.textContent = '—';
+    return;
+  }
+  const last = stats.last;
+  const target = last.targetCumMm;
+  const actual = last.actualCumMm;
+  const cumErr = last.cumErrUm;
+  ui.cardTarget.textContent = fmt(target, 3) + ' mm';
+  ui.cardFeedback.textContent = fmt(actual, 4) + ' mm';
+  ui.cardCumErr.textContent = fmtSigned(cumErr, 2) + ' µm';
+  ui.cardCumErr.className = Math.abs(cumErr) > 5 ? 'bad' : 'ok';
+  ui.cardStepStd.textContent = fmt(stats.std, 2) + ' µm';
+  ui.cardStepStd.className = stats.std > 5 ? 'amber' : '';
+  ui.cardStepMean.textContent = fmt(stats.meanStep, 5) + ' mm';
+  ui.cardStepMax.textContent = fmt(stats.maxAbs, 2) + ' µm';
+  ui.cardStepMax.className = stats.maxAbs > 5 ? 'bad' : '';
+  ui.cardCount.textContent = `${stats.n} 步`;
+  ui.cardDuration.textContent = `耗时 ${fmt(last.elapsedS, 1)} s`;
+  updateExternal();
+}
+
+function updateExternal() {
+  const startText = ui.extStart.value.trim();
+  const endText = ui.extEnd.value.trim();
+  const start = Number(startText);
+  const end = Number(endText);
+  const stats = stepStats();
+  const target = stats ? stats.last.targetCumMm : (Number(ui.stepMm.value) * Math.round(Number(ui.stepCount.value)) || NaN);
+  if (startText === '' || endText === '' || !Number.isFinite(start) || !Number.isFinite(end)) {
+    ui.extResult.textContent = '填写起点/终点后计算：外部实际行程与目标行程的差值。';
+    ui.cardExternal.textContent = '—';
+    ui.cardExternal.className = '';
+    return;
+  }
+  const travel = Math.abs(end - start);
+  const errorUm = (travel - target) * 1000;
+  const text = `外部行程 ${fmt(travel, 5)} mm；目标 ${fmt(target, 3)} mm；误差 <b>${fmtSigned(errorUm, 2)} µm</b>`;
+  ui.extResult.innerHTML = text;
+  ui.cardExternal.textContent = fmtSigned(errorUm, 2) + ' µm';
+  ui.cardExternal.className = Math.abs(errorUm) > 5 ? 'bad' : 'ok';
+}
+
+/* ============================== 图表 ============================== */
+function drawChart(canvas, values, options) {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 20 || rect.height < 20) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(rect.width * dpr);
+  canvas.height = Math.floor(rect.height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const w = rect.width;
+  const h = rect.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const pad = { left: 52, right: 14, top: 28, bottom: 28 };
+  const plotW = Math.max(10, w - pad.left - pad.right);
+  const plotH = Math.max(10, h - pad.top - pad.bottom);
+  ctx.font = '11px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#9fc3e6';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(options.title || '', 10, 13);
+
+  if (!values.length) {
+    ctx.fillStyle = '#5f7d9f';
+    ctx.textAlign = 'center';
+    ctx.fillText('暂无数据', w / 2, h / 2);
+    return;
+  }
+
+  let min = Math.min(...values, 0, options.target || 0);
+  let max = Math.max(...values, 0, options.target || 0);
+  if (options.target !== undefined && options.target !== null) {
+    min = Math.min(min, options.target);
+    max = Math.max(max, options.target);
+  }
+  if (max - min < 1e-9) { min -= 1; max += 1; }
+  const span = max - min;
+  min -= span * 0.12;
+  max += span * 0.12;
+
+  const x = (i) => pad.left + (values.length <= 1 ? plotW / 2 : (i / (values.length - 1)) * plotW);
+  const y = (v) => pad.top + (max - v) / (max - min) * plotH;
+
+  // 网格与 Y 轴
+  ctx.strokeStyle = 'rgba(96, 165, 250, .13)';
+  ctx.fillStyle = '#7291b1';
+  ctx.lineWidth = 1;
+  ctx.textAlign = 'right';
+  for (let k = 0; k <= 4; k++) {
+    const v = min + (max - min) * k / 4;
+    const py = y(v);
+    ctx.beginPath(); ctx.moveTo(pad.left, py); ctx.lineTo(w - pad.right, py); ctx.stroke();
+    ctx.fillText(options.yFormat ? options.yFormat(v) : fmt(v, 2), pad.left - 7, py);
+  }
+
+  // 目标线/零线
+  if (options.target !== undefined && options.target !== null) {
+    const ty = y(options.target);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(251, 191, 36, .75)';
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(pad.left, ty); ctx.lineTo(w - pad.right, ty); ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = 'rgba(251, 191, 36, .85)';
+    ctx.textAlign = 'left';
+    ctx.fillText(options.targetLabel || ('目标 ' + fmt(options.target, 4)), pad.left + 5, ty - 9);
+  } else if (min < 0 && max > 0) {
+    const zy = y(0);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(148, 163, 184, .4)';
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.moveTo(pad.left, zy); ctx.lineTo(w - pad.right, zy); ctx.stroke();
+    ctx.restore();
+  }
+
+  // 折线
+  ctx.strokeStyle = options.color || '#22d3ee';
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  values.forEach((v, i) => {
+    const px = x(i), py = y(v);
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  });
+  ctx.stroke();
+
+  // 点
+  if (values.length <= 80) {
+    ctx.fillStyle = options.color || '#22d3ee';
+    values.forEach((v, i) => {
+      ctx.beginPath(); ctx.arc(x(i), y(v), 2.4, 0, Math.PI * 2); ctx.fill();
+    });
+  }
+
+  // X 轴标签
+  ctx.fillStyle = '#7291b1';
+  ctx.textAlign = 'center';
+  const n = values.length;
+  const labels = n <= 1 ? [1] : [1, Math.max(1, Math.round(n / 2)), n];
+  for (const step of labels) {
+    const idx = step - 1;
+    const px = x(idx);
+    ctx.fillText(String(step), px, h - 12);
+  }
+}
+
+function drawCharts() {
+  const cum = state.rows.map((r) => r.cumErrUm);
+  const step = state.rows.map((r) => r.actualStepMm);
+  const stepTarget = Number(ui.stepMm.value);
+  drawChart(ui.chartCum, cum, {
+    title: '累计误差 (µm)',
+    color: '#22d3ee',
+    target: 0,
+    targetLabel: '0 µm',
+    yFormat: (v) => fmtSigned(v, 3)
+  });
+  drawChart(ui.chartStep, step, {
+    title: '单步实际位移 (mm)',
+    color: '#60a5fa',
+    target: stepTarget,
+    targetLabel: '目标 ' + fmt(stepTarget, 4) + ' mm',
+    yFormat: (v) => fmt(v, 4)
+  });
+}
+
+/* ============================== CSV ============================== */
+function csvEscape(value) {
+  const text = String(value ?? '');
+  return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+function exportCsv() {
+  if (!state.rows.length) return;
+  const cfg = state.lastConfig || readConfig(false);
+  const stats = stepStats();
+  const last = stats.last;
+  const extStart = ui.extStart.value;
+  const extEnd = ui.extEnd.value;
+  const extTravel = Number.isFinite(Number(extStart)) && Number.isFinite(Number(extEnd)) ? Math.abs(Number(extEnd) - Number(extStart)) : '';
+  const lines = [];
+  const meta = [
+    ['测试时间', new Date().toLocaleString('zh-CN', { hour12: false })],
+    ['从站地址', getSlave()],
+    ['驱动器', '禾川 SV-X3E'],
+    ['单步 (mm)', cfg.stepMm],
+    ['步数', cfg.count],
+    ['方向', cfg.direction < 0 ? '下降' : '上升'],
+    ['速度 (rpm)', cfg.speedRpm],
+    ['加减速 (ms)', cfg.accelMs],
+    ['停稳 (ms)', cfg.dwellMs],
+    ['单位/mm', cfg.unitsPerMm],
+    ['电机一圈 (mm)', cfg.leadMm],
+    ['编码器计数/圈', cfg.countsPerRev],
+    ['指令单位/步', cfg.stepUnits],
+    ['目标累计 (mm)', cfg.targetMm],
+    ['反馈累计 (mm)', last.actualCumMm],
+    ['累计误差 (µm)', last.cumErrUm],
+    ['单步误差均值 (µm)', stats.mean],
+    ['单步误差标准差 (µm)', stats.std],
+    ['单步最大偏差 (µm)', stats.maxAbs],
+    ['外部起点 (mm)', extStart],
+    ['外部终点 (mm)', extEnd],
+    ['外部行程 (mm)', extTravel],
+    ['外部误差 (µm)', extTravel === '' ? '' : (extTravel - last.targetCumMm) * 1000],
+    ['P00.08', state.selfCheck?.values?.p0008 ?? ''],
+    ['P21.17 起点', state.baselineCounts ?? '']
+  ];
+  lines.push('sep=,');
+  for (const [k, v] of meta) lines.push([csvEscape(k), csvEscape(v)].join(','));
+  lines.push('');
+  lines.push([
+    '步序号', '指令单位', '指令累计(mm)', '反馈计数', '反馈累计计数', '反馈累计(mm)',
+    '单步实际(mm)', '单步误差(µm)', '累计误差(µm)', '耗时(s)', '备注'
+  ].map(csvEscape).join(','));
+  for (const r of state.rows) {
+    lines.push([
+      r.i, r.signedStepUnits, fmt(r.cmdCumMm, 6), r.feedback, r.cumCounts,
+      fmt(r.actualCumMm, 6), fmt(r.actualStepMm, 6), fmt(r.stepErrUm, 3),
+      fmt(r.cumErrUm, 3), fmt(r.elapsedS, 3), r.note || ''
+    ].map(csvEscape).join(','));
+  }
+  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const d = new Date();
+  const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '_' +
+    String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0') + String(d.getSeconds()).padStart(2, '0');
+  a.href = url;
+  a.download = `servo_precision_${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  log('CSV 已导出');
+}
+
+/* ============================== 事件绑定 ============================== */
+function bindEvents() {
+  ui.btnConnect.addEventListener('click', connectSerial);
+  ui.btnDisconnect.addEventListener('click', () => disconnectSerial(false));
+  ui.btnSelfCheck.addEventListener('click', runSelfCheck);
+  ui.btnStart.addEventListener('click', () => startTest(false));
+  ui.btnSingle.addEventListener('click', () => startTest(true));
+  ui.btnStop.addEventListener('click', () => {
+    if (!state.running) return;
+    state.abort = true;
+    setStatus('正在停止…', 'error');
+    log('用户点击停止，将在当前轮询后释放 DI25', 'warn');
+  });
+  ui.btnClear.addEventListener('click', () => { if (!state.running) clearResults(); });
+  ui.btnCsv.addEventListener('click', exportCsv);
+  ui.btnExt.addEventListener('click', updateExternal);
+  ui.btn10.addEventListener('click', () => { ui.stepCount.value = 10; updateCalc(); });
+  ui.btn100.addEventListener('click', () => { ui.stepCount.value = 100; updateCalc(); });
+  [ui.stepMm, ui.stepCount, ui.direction, ui.speedRpm, ui.accelMs, ui.dwellMs,
+   ui.unitsPerMm, ui.leadMm, ui.countsPerRev, ui.maxTravel].forEach((el) => {
+    el.addEventListener('input', updateCalc);
+    el.addEventListener('change', updateCalc);
+  });
+  [ui.extStart, ui.extEnd].forEach((el) => el.addEventListener('input', updateExternal));
+  window.addEventListener('resize', () => { drawCharts(); });
+  window.addEventListener('beforeunload', (event) => {
+    if (state.running) {
+      event.preventDefault();
+      event.returnValue = '测试正在运行，确定离开？';
+    }
+  });
+}
+
+/* ============================== 初始化 ============================== */
+(function init() {
+  bindEvents();
+  const serialSupported = !!navigator.serial;
+  if (!serialSupported) {
+    log('当前浏览器不支持 Web Serial。请使用 Chrome / Edge，并通过 http://localhost 或 https 打开本页。', 'error');
+    setStatus('浏览器不支持 Web Serial', 'error');
+  } else if (!window.isSecureContext) {
+    log('当前不是安全上下文；请通过 http://localhost 或 https 打开本页。', 'warn');
+    setStatus('请使用 localhost/https 打开', 'error');
+  } else {
+    log('页面就绪。请连接 USB-RS485 适配器，选择 COM 口。');
+    setStatus('待连接');
+  }
+  refreshButtons();
+  updateCalc();
+  renderTable();
+  updateStats();
+  drawCharts();
+})();
+</script>
+</body>
+</html>

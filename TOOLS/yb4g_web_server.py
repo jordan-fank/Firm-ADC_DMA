@@ -14,13 +14,18 @@ YB2511-1 / M100MG-C1 4G 定位接收 + 网页查看
 可选环境变量（本地调试时避免占用 9000/8080）：
   YB4G_TCP_PORT=19000 YB4G_HTTP_PORT=18080 python3 yb4g_web_server.py
 
+登录账号（必须设置；未设置时 HTTP 返回 503，TCP 9000 仍照常收帧）：
+  YB4G_WEB_USER=admin YB4G_WEB_PASSWORD=*** python3 yb4g_web_server.py
+
 网页：
   http://<服务器公网 IP>:8080/
 """
 
+import hmac
 import json
 import math
 import os
+import secrets
 import socket
 import struct
 import sys
@@ -29,6 +34,7 @@ import time
 import traceback
 import zlib
 from datetime import datetime, timedelta, timezone
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -47,6 +53,14 @@ MAX_PAYLOAD = 2 * 1024 * 1024
 ACTIVE_THRESHOLD_SEC = 600
 MAX_DEVICE_ID_LEN = 64
 
+# 单账号登录：只保护 HTTP 页面和 API，TCP 9000 收帧逻辑不受影响。
+WEB_USER = os.environ.get("YB4G_WEB_USER", "")
+WEB_PASSWORD = os.environ.get("YB4G_WEB_PASSWORD", "")
+SESSION_COOKIE = "yb4g_session"
+SESSION_TTL_SEC = 12 * 3600
+LOGIN_DELAY_SEC = 1.0
+MAX_LOGIN_BODY = 4096
+
 try:
     # nohup 重定向到日志文件时也保持实时输出，方便看 YB4G/ACK。
     sys.stdout.reconfigure(line_buffering=True)
@@ -59,10 +73,13 @@ DATA_LOCK = threading.Lock()
 LATEST = {}
 HISTORY = []
 DEVICES = {}
+SESSIONS = {}
+SESSIONS_LOCK = threading.Lock()
 
 # 只暴露页面明确需要的资源，避免把脚本或运行数据当成静态文件公开。
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/login": ("login.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/assets/origtech-logo.png": ("assets/origtech-logo.png", "image/png"),
@@ -76,6 +93,58 @@ def now_iso():
 def log_line(message):
     """带时间的运行日志，便于和现场上位机日志按时间对齐。"""
     print("{} {}".format(now_iso(), message))
+
+
+def auth_configured():
+    return bool(WEB_USER) and bool(WEB_PASSWORD)
+
+
+def _cookie_token(handler):
+    """从 Cookie 头取会话 token；格式异常按未登录处理。"""
+    raw = handler.headers.get("Cookie", "")
+    if not raw:
+        return ""
+    try:
+        jar = SimpleCookie(raw)
+    except Exception:
+        return ""
+    morsel = jar.get(SESSION_COOKIE)
+    return morsel.value if morsel else ""
+
+
+def _session_valid(token):
+    if not token:
+        return False
+    now = time.time()
+    with SESSIONS_LOCK:
+        expires = SESSIONS.get(token)
+        if expires is None:
+            return False
+        if expires <= now:
+            del SESSIONS[token]
+            return False
+        return True
+
+
+def _create_session():
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    with SESSIONS_LOCK:
+        for key in [key for key, expires in SESSIONS.items() if expires <= now]:
+            del SESSIONS[key]
+        SESSIONS[token] = now + SESSION_TTL_SEC
+    return token
+
+
+def _drop_session(token):
+    if token:
+        with SESSIONS_LOCK:
+            SESSIONS.pop(token, None)
+
+
+def _session_cookie(token, max_age=SESSION_TTL_SEC):
+    return "{}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax".format(
+        SESSION_COOKIE, token, max_age)
 
 
 def _clean_device_id(value):
@@ -627,18 +696,65 @@ def tcp_server():
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, code, body, content_type):
+    def _send(self, code, body, content_type, headers=None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or ()):
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        if body:
+            self.wfile.write(body)
 
     def _send_json(self, code, doc):
         body = json.dumps(doc, ensure_ascii=False).encode("utf-8")
         self._send(code, body, "application/json; charset=utf-8")
+
+    def _redirect(self, code, location, headers=None):
+        extra = [("Location", location)]
+        extra.extend(headers or ())
+        self._send(code, b"", "text/plain; charset=utf-8", extra)
+
+    def _send_auth_unconfigured(self, path):
+        message = "未配置登录账号：请设置 YB4G_WEB_USER / YB4G_WEB_PASSWORD 后重启服务。"
+        if path.startswith("/api/"):
+            self._send_json(503, {"ok": False, "error": "auth not configured"})
+        else:
+            self._send(503, message.encode("utf-8"), "text/plain; charset=utf-8")
+
+    def _read_form(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None
+        if length <= 0 or length > MAX_LOGIN_BODY:
+            return None
+        return parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+
+    def _handle_login(self):
+        form = self._read_form()
+        username = (form.get("username") or [""])[0] if form else ""
+        password = (form.get("password") or [""])[0] if form else ""
+        user_ok = hmac.compare_digest(
+            username.encode("utf-8"), WEB_USER.encode("utf-8"))
+        pass_ok = hmac.compare_digest(
+            password.encode("utf-8"), WEB_PASSWORD.encode("utf-8"))
+        if form is not None and user_ok and pass_ok:
+            token = _create_session()
+            log_line("[AUTH] login ok from={}".format(self.address_string()))
+            self._redirect(303, "/", [("Set-Cookie", _session_cookie(token))])
+            return
+        log_line("[AUTH] login failed from={}".format(self.address_string()))
+        if LOGIN_DELAY_SEC > 0:
+            time.sleep(LOGIN_DELAY_SEC)
+        self._redirect(303, "/login?error=1")
+
+    def _handle_logout(self):
+        _drop_session(_cookie_token(self))
+        self._redirect(303, "/login?logged_out=1",
+                       [("Set-Cookie", _session_cookie("", max_age=0))])
 
     def _serve_static(self, path):
         relative, content_type = STATIC_FILES[path]
@@ -654,6 +770,32 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path == "/health":
+            self._send(200, b"ok", "text/plain; charset=utf-8")
+            return
+
+        if not auth_configured():
+            self._send_auth_unconfigured(path)
+            return
+
+        if path == "/login":
+            if _session_valid(_cookie_token(self)):
+                self._redirect(303, "/")
+            else:
+                self._serve_static(path)
+            return
+
+        if path == "/assets/origtech-logo.png":
+            self._serve_static(path)
+            return
+
+        if not _session_valid(_cookie_token(self)):
+            if path.startswith("/api/"):
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+            else:
+                self._redirect(302, "/login")
+            return
 
         if path in STATIC_FILES:
             self._serve_static(path)
@@ -702,11 +844,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "history": rows})
             return
 
-        if path == "/health":
-            self._send(200, b"ok", "text/plain; charset=utf-8")
-            return
-
         self._send(404, b"not found", "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if not auth_configured():
+            self._send_auth_unconfigured(path)
+            return
+        if path == "/login":
+            self._handle_login()
+            return
+        if path == "/logout":
+            self._handle_logout()
+            return
+        self._send(405, b"method not allowed", "text/plain; charset=utf-8")
 
     def log_message(self, fmt, *args):
         # 自动刷新不打印 API 日志，避免设备页每 5 秒刷屏。
@@ -716,6 +867,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     load_state()
+    if auth_configured():
+        log_line("[AUTH] 登录已启用")
+    else:
+        log_line("[AUTH] 未配置 YB4G_WEB_USER / YB4G_WEB_PASSWORD：HTTP 页面返回 503，TCP 正常接收")
     threading.Thread(target=tcp_server, daemon=True).start()
     httpd = ThreadingHTTPServer((HTTP_HOST, HTTP_PORT), Handler)
     print("[WEB] http://<公网IP>:{}".format(HTTP_PORT))

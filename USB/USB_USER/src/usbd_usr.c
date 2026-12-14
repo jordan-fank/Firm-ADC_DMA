@@ -21,6 +21,7 @@
 
 /* Includes ------------------------------------------------------------------ */
 #include "usbd_usr.h"
+#include "link_service.h"
 
 /** @addtogroup STM32_USB_OTG_DEVICE_LIBRARY
 * @{
@@ -159,6 +160,12 @@ void USBD_USR_Init(void)
 */
 void USBD_USR_DeviceReset(uint8_t speed)
 {
+  /*
+   * USB 重新枚举/拔插后回到 LEGACY，避免旧上位机收到 AA55 分帧数据。
+   * 新上位机重新打开串口后会再次发送 HELLO。
+   */
+  link_service_reset_to_legacy();
+
   switch (speed)
   {
   case USB_OTG_SPEED_HIGH:
@@ -233,6 +240,7 @@ void USBD_USR_DeviceConnected(void)
 void USBD_USR_DeviceDisconnected(void)
 {
  // LCD_UsrLog("> USB Device Disconnected.\n");
+  link_service_reset_to_legacy();
 }
 
 /**

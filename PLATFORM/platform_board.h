@@ -12,6 +12,8 @@
 #include "platform_adc_stream.h"
 #include "platform_byte_stream.h"
 #include "platform_debug_uart.h"
+#include "platform_dtu_uart.h"
+#include "platform_stepper.h"
 #include "platform_usb_device.h"
 
 /**
@@ -24,12 +26,16 @@
  * @param byte_stream USB CDC 字节发送/接收流对象。
  * @param usb_device USB CDC 设备初始化对象。
  * @param debug_uart 调试串口对象（USART1）。
+ * @param dtu_uart DTU 串口对象（USART6，接 M100MG-C1）。
+ * @param stepper 脉冲型步进电机对象（PD12=PUL / PD11=DIR）。
  */
 typedef struct {
     platform_adc_stream_t *adc_stream;
     platform_byte_stream_t *byte_stream;
     platform_usb_device_t *usb_device;
     platform_debug_uart_t *debug_uart;
+    platform_dtu_uart_t *dtu_uart;
+    platform_stepper_t *stepper;
 } platform_board_t;
 
 /**

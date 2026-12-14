@@ -2,12 +2,18 @@
  * @file platform_debug_uart.h
  * @brief 调试串口抽象接口（纯头文件，不含任何 STM32 实现）。
  *
- * 当前只抽象“初始化调试串口”一个动作；输出本身由标准库 printf 触发，
- * 字符如何送到串口由 IMPLEMENT 层负责，APP 不接触任何寄存器。
+ * 抽象两个动作：
+ *   - init：初始化调试串口（USART1）；
+ *   - read_line：非阻塞读取一行 ASCII 命令（供步进电机等指令解析使用）。
+ *
+ * 输出本身仍由标准库 printf 触发，字符如何送到串口由 IMPLEMENT 层负责，
+ * APP/SERVICE 不接触任何寄存器。
  */
 
 #ifndef PLATFORM_DEBUG_UART_H
 #define PLATFORM_DEBUG_UART_H
+
+#include <stdint.h>
 
 #include "platform_status.h"
 
@@ -23,9 +29,14 @@ typedef struct platform_debug_uart platform_debug_uart_t;
  * @brief 调试串口操作表。
  *
  * @param init 初始化底层调试串口。
+ * @param read_line 非阻塞读取一行命令（不含 CR/LF）。
+ *        返回值为行长度；0 表示当前没有完整行。行内容会以 '\0' 结尾。
  */
 typedef struct {
     platform_status_t (*init)(platform_debug_uart_t *uart);
+    uint16_t (*read_line)(platform_debug_uart_t *uart,
+                          char *buf,
+                          uint16_t capacity);
 } platform_debug_uart_ops_t;
 
 /**

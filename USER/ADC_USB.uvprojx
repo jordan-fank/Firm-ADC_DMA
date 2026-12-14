@@ -513,6 +513,46 @@
               <FileType>5</FileType>
               <FilePath>..\SERVICE\adc_fir_coeffs.h</FilePath>
             </File>
+            <File>
+              <FileName>stepper_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SERVICE\stepper_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>stepper_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\SERVICE\stepper_service.h</FilePath>
+            </File>
+            <File>
+              <FileName>link_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SERVICE\link_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>link_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\SERVICE\link_service.h</FilePath>
+            </File>
+            <File>
+              <FileName>dtu_stream.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SERVICE\dtu_stream.c</FilePath>
+            </File>
+            <File>
+              <FileName>dtu_stream.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\SERVICE\dtu_stream.h</FilePath>
+            </File>
+            <File>
+              <FileName>dtu_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SERVICE\dtu_service.c</FilePath>
+            </File>
+            <File>
+              <FileName>dtu_service.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\SERVICE\dtu_service.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -543,6 +583,26 @@
               <FileType>5</FileType>
               <FilePath>..\PLATFORM\platform_board.h</FilePath>
             </File>
+            <File>
+              <FileName>platform_debug_uart.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\PLATFORM\platform_debug_uart.h</FilePath>
+            </File>
+            <File>
+              <FileName>platform_stepper.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\PLATFORM\platform_stepper.h</FilePath>
+            </File>
+            <File>
+              <FileName>platform_dtu_uart.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\PLATFORM\platform_dtu_uart.h</FilePath>
+            </File>
+            <File>
+              <FileName>platform_time.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\PLATFORM\platform_time.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -564,6 +624,26 @@
               <FilePath>..\IMPLEMENT\impl_stm32_debug_uart.h</FilePath>
             </File>
             <File>
+              <FileName>impl_stm32_dtu_uart.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\IMPLEMENT\impl_stm32_dtu_uart.c</FilePath>
+            </File>
+            <File>
+              <FileName>impl_stm32_dtu_uart.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\IMPLEMENT\impl_stm32_dtu_uart.h</FilePath>
+            </File>
+            <File>
+              <FileName>impl_stm32_time.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\IMPLEMENT\impl_stm32_time.c</FilePath>
+            </File>
+            <File>
+              <FileName>impl_stm32_time.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\IMPLEMENT\impl_stm32_time.h</FilePath>
+            </File>
+            <File>
               <FileName>impl_stm32_encoder_adc.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\IMPLEMENT\impl_stm32_encoder_adc.c</FilePath>
@@ -572,6 +652,16 @@
               <FileName>impl_stm32_encoder_adc.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\IMPLEMENT\impl_stm32_encoder_adc.h</FilePath>
+            </File>
+            <File>
+              <FileName>impl_stm32_stepper.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\IMPLEMENT\impl_stm32_stepper.c</FilePath>
+            </File>
+            <File>
+              <FileName>impl_stm32_stepper.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\IMPLEMENT\impl_stm32_stepper.h</FilePath>
             </File>
             <File>
               <FileName>impl_usb_cdc_device.c</FileName>
@@ -607,6 +697,26 @@
               <FileName>vendor_stm32_encoder_adc.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\VENDOR\vendor_stm32_encoder_adc.h</FilePath>
+            </File>
+            <File>
+              <FileName>vendor_stm32_dtu_uart.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\VENDOR\vendor_stm32_dtu_uart.c</FilePath>
+            </File>
+            <File>
+              <FileName>vendor_stm32_dtu_uart.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\VENDOR\vendor_stm32_dtu_uart.h</FilePath>
+            </File>
+            <File>
+              <FileName>vendor_stm32_stepper.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\VENDOR\vendor_stm32_stepper.c</FilePath>
+            </File>
+            <File>
+              <FileName>vendor_stm32_stepper.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\VENDOR\vendor_stm32_stepper.h</FilePath>
             </File>
             <File>
               <FileName>vendor_usb_cdc.c</FileName>
