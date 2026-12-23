@@ -10,9 +10,11 @@
 #define PLATFORM_BOARD_H
 
 #include "platform_adc_stream.h"
+#include "platform_buzzer.h"
 #include "platform_byte_stream.h"
 #include "platform_debug_uart.h"
 #include "platform_dtu_uart.h"
+#include "platform_light_sensor.h"
 #include "platform_stepper.h"
 #include "platform_usb_device.h"
 
@@ -28,6 +30,8 @@
  * @param debug_uart 调试串口对象（USART1）。
  * @param dtu_uart DTU 串口对象（USART6，接 M100MG-C1）。
  * @param stepper 脉冲型步进电机对象（PD12=PUL / PD11=DIR）。
+ * @param light_sensor BH1750 光照传感器对象（I2C1 PB6/PB7）。
+ * @param buzzer 低电平触发蜂鸣器对象（PB0）。
  */
 typedef struct {
     platform_adc_stream_t *adc_stream;
@@ -36,6 +40,8 @@ typedef struct {
     platform_debug_uart_t *debug_uart;
     platform_dtu_uart_t *dtu_uart;
     platform_stepper_t *stepper;
+    platform_light_sensor_t *light_sensor;
+    platform_buzzer_t *buzzer;
 } platform_board_t;
 
 /**

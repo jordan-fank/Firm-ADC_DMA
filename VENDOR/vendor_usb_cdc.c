@@ -21,6 +21,18 @@
 extern uint8_t APP_Rx_Buffer[];
 extern __IO uint32_t APP_Rx_ptr_in;
 extern __IO uint32_t APP_Rx_ptr_out;
+extern __IO uint32_t APP_Tx_completed;
+extern __IO uint8_t USB_Tx_State;
+
+uint32_t vendor_usb_cdc_tx_completed(void)
+{
+    return APP_Tx_completed;
+}
+
+uint8_t vendor_usb_cdc_tx_idle(void)
+{
+    return (APP_Rx_ptr_in == APP_Rx_ptr_out) && (USB_Tx_State == 0U);
+}
 
 #ifdef USB_OTG_HS_INTERNAL_DMA_ENABLED
 #if defined(__ICCARM__)

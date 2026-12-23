@@ -8,7 +8,7 @@
  *   - TX：4 KB 软件环；send() 只拷贝并启动 DMA，不阻塞；DMA 完成后由
  *         DMA2_Stream6 中断推进 tail 并启动下一段。
  *
- * 中断优先级：ADC 为抢占 0；USART6 DMA 与 USB 同为抢占 1、子优先级 0，
+ * 中断优先级：ADC DMA 为抢占 1，USART6 DMA 与 USB 同为抢占 2、子优先级 0，
  * 低于 ADC，不会打断采样传输。本文件不解析任何 DTU 命令，也不操作 USART1。
  */
 
@@ -226,22 +226,22 @@ static void vendor_dtu_uart_tx_dma_init(void)
 /**
  * @brief 配置两个 DMA 流的中断优先级。
  *
- * 沿用工程现有的 NVIC_PriorityGroup_1；抢占优先级 3 低于 ADC/USB。
+ * 与 USB 同级，低于 Z 和 ADC DMA。
  */
 static void vendor_dtu_uart_nvic_init(void)
 {
     NVIC_InitTypeDef nvic;
 
-    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_1);
+    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
 
     nvic.NVIC_IRQChannel = DMA2_Stream1_IRQn;
-    nvic.NVIC_IRQChannelPreemptionPriority = 1;
+    nvic.NVIC_IRQChannelPreemptionPriority = 2;
     nvic.NVIC_IRQChannelSubPriority = 0;
     nvic.NVIC_IRQChannelCmd = ENABLE;
     NVIC_Init(&nvic);
 
     nvic.NVIC_IRQChannel = DMA2_Stream6_IRQn;
-    nvic.NVIC_IRQChannelPreemptionPriority = 1;
+    nvic.NVIC_IRQChannelPreemptionPriority = 2;
     nvic.NVIC_IRQChannelSubPriority = 0;
     nvic.NVIC_IRQChannelCmd = ENABLE;
     NVIC_Init(&nvic);

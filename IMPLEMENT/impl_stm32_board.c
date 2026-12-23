@@ -8,6 +8,8 @@
  */
 
 #include "platform_board.h"
+#include "impl_stm32_bh1750.h"
+#include "impl_stm32_buzzer.h"
 #include "impl_stm32_debug_uart.h"
 #include "impl_stm32_dtu_uart.h"
 #include "impl_stm32_encoder_adc.h"
@@ -34,6 +36,8 @@ const platform_board_t *platform_board_get(void)
     impl_stm32_board.debug_uart = impl_stm32_debug_uart_get();
     impl_stm32_board.dtu_uart = impl_stm32_dtu_uart_get();
     impl_stm32_board.stepper = impl_stm32_stepper_get();
+    impl_stm32_board.light_sensor = impl_stm32_bh1750_get();
+    impl_stm32_board.buzzer = impl_stm32_buzzer_get();
 
     return &impl_stm32_board;
 }

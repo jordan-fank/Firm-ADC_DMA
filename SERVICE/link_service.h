@@ -1,13 +1,15 @@
 /**
  * @file link_service.h
- * @brief 服务层：PC ↔ MCU 的 USB 分帧、模式切换、ADC 数据包装与 DTU 状态上报。
+ * @brief 服务层：PC ↔ MCU 的 USART1 控制分帧、模式切换与 DTU 状态上报。
  *
- * 默认 LEGACY：USB 上行仍是裸 ADC 字节流，旧上位机不受影响。
- * 新上位机发送合法 HELLO 后进入 FRAMED：ADC 数据包进 ADC_DATA 帧，
- * 非帧字节仍交给 adc_stream_service 的旧命令解析器。
+ * 传输约束（2026-12 更新）：
+ *   - USB CDC 只负责 ADC 裸字节流上传，不再收发任何控制命令/4G 帧；
+ *   - 本服务从 USART1 调试串口读取字节：AA55 帧走 4G/控制协议，
+ *     非帧字节中的 O\0/C\0/E\0/D\0 转给 adc_stream_service，
+ *     ASCII 文本行转给 light_service（如 LUX TH=500）；
+ *   - HELLO/BYE 只切换 4G 事件帧是否允许发送，不再影响 ADC/采集。
  *
  * 阶段 1 新增 PC→MCU 帧：
- *   - 0x02 BYE：空闲时退回 LEGACY；
  *   - 0x30 DTU_QUERY：刷新并回复 DTU_STATUS（0x31，JSON）；
  *   - 0x40 LOCATION_REQ：定位并回复 LOCATION（0x41，JSON）；
  *   - 0x42 DTU_UPLOAD_REQ：上传当前定位，结果以 SERVER_ACK（0x54）回复。
@@ -16,6 +18,7 @@
  *   - 0x32 TELEMETRY：PC 组好的仪器状态 JSON，转交 dtu_service 排队经
  *     YB4G 上传；MCU 立即回 0x33 TELEMETRY_ACK（1 字节：0=已排队，
  *     1=忙），最终是否送达服务器仍以 SERVER_ACK（0x54）为准。
+ *   - SERVER_ACK 追加第 7 字节来源（0 无 / 1 定位 / 2 仪器状态 / 3 自动光照）。
  */
 
 #ifndef LINK_SERVICE_H

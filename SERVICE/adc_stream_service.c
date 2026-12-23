@@ -30,8 +30,14 @@
 #define ADC_STREAM_SERVICE_TRIGGER_COUNTS 1U          /* 1 个编码器计数触发 1 次 ADC */
 /* 转速更新频率 */
 #define ADC_STREAM_SERVICE_SPEED_UPDATE_MS 500U       /* 转速帧上报周期：500 ms */
-/* 只用 PA5（B 相）上升沿：4000 线编码器每转产生 4000 个硬件触发。 */
-#define ADC_STREAM_SERVICE_ENCODER_COUNTS_PER_REV 4000U /* 编码器每转计数（当前 Z 相测速不用） */
+/* 只用 PA5（B 相）上升沿：4000 线编码器每转产生 4000 个硬件上升沿。 */
+#define ADC_STREAM_SERVICE_ENCODER_EDGES_PER_REV 4000U  /* 编码器物理每转边沿数 */
+/*
+ * [NEW] 每转采样点数：默认 4000（每个 B 相上升沿触发一次 ADC）；
+ * 可通过 USART1 文本行 "PPR 2000" 切到 2000（每 2 个上升沿触发一次，
+ * 由 TIM2 CH1 输入捕获预分频实现），降低高转速下的采样率与 USB 带宽。
+ */
+#define ADC_STREAM_SERVICE_DEFAULT_POINTS_PER_REV 4000U
 #define ADC_STREAM_SERVICE_RX_QUEUE_SIZE 64U          /* USB 接收命令环形队列容量 */
 #define ADC_STREAM_SERVICE_ADC_QUEUE_SIZE 16384U      /* ADC 原始字节环形队列容量（16 KB） */
 #define ADC_STREAM_SERVICE_TX_CHUNK_SIZE 512U         /* 单次 poll 写入 USB 的最大字节数 */
@@ -94,6 +100,9 @@ typedef struct {
     platform_usb_device_t *usb_device;
     uint8_t pending_command;
     uint8_t stop_requested;
+    uint8_t restart_pending;
+    uint32_t next_session_id;
+    adc_capture_report_t report;
     adc_stream_service_stats_t stats;
     uint8_t rx_queue[ADC_STREAM_SERVICE_RX_QUEUE_SIZE];
     volatile uint32_t rx_head;
@@ -104,6 +113,7 @@ typedef struct {
     uint8_t tx_chunk[ADC_STREAM_SERVICE_TX_CHUNK_SIZE];
     uint8_t paused_for_tx;
     uint8_t usb_busy_active;
+    uint16_t points_per_rev;   /* [NEW] 当前每转采样点数（4000/2000），供 D/RPM 行 ppr= 与 PPR 命令使用 */
 #if ADC_FIR_ENABLE
     /*
      * [NEW] FIR 发送暂存。
@@ -119,6 +129,23 @@ typedef struct {
 } adc_stream_service_t;
 
 static adc_stream_service_t adc_stream_service;
+
+void adc_stream_service_set_report_handler(adc_capture_report_t report)
+{
+    adc_stream_service.report = report;
+}
+
+/* 每块最多 512 字节，两个累加器均不会溢出。与 Python zlib.adler32 一致。 */
+static uint32_t adc_block_adler32(uint32_t previous, const uint8_t *data, uint32_t length)
+{
+    uint32_t a = previous & 0xffffU;
+    uint32_t b = previous >> 16;
+    while (length-- != 0U) {
+        a += *data++;
+        b += a;
+    }
+    return ((b % 65521U) << 16) | (a % 65521U);
+}
 
 static void adc_stream_service_sample_callback(platform_adc_stream_t *stream,
                                                const uint8_t *samples,
@@ -428,6 +455,10 @@ static platform_status_t adc_stream_service_send_adc_chunk(void)
     if (status == PLATFORM_OK) {
         adc_stream_service_drop_sent_adc(count);
         adc_stream_service.stats.samples_sent += count;
+        if (adc_stream_service.stats.session_id != 0U) {
+            adc_stream_service.stats.adler32 = adc_block_adler32(
+                adc_stream_service.stats.adler32, adc_stream_service.tx_chunk, count);
+        }
         adc_stream_service.usb_busy_active = 0U;
 #if ADC_FIR_ENABLE
         /* [NEW] 这批已成功发出，允许下一次 prepare 取新数据并滤波。 */
@@ -470,7 +501,16 @@ static void adc_stream_service_finish_stop_if_drained(void)
     if (adc_stream_service_queue_count(adc_stream_service.adc_head,
                                        adc_stream_service.adc_tail,
                                        ADC_STREAM_SERVICE_ADC_QUEUE_SIZE) == 0U) {
+        if ((adc_stream_service.stats.session_id != 0U) &&
+            (adc_stream_service.report != 0) &&
+            (adc_stream_service.report(ADC_REPORT_END, &adc_stream_service.stats) == PLATFORM_BUSY)) {
+            return;
+        }
         adc_stream_service.stop_requested = 0U;
+        if (adc_stream_service.restart_pending != 0U) {
+            adc_stream_service.restart_pending = 0U;
+            (void)adc_stream_service_start();
+        }
     }
 }
 
@@ -516,6 +556,7 @@ static void adc_stream_service_execute_command(uint8_t command)
          */
         (void)adc_stream_service_start();
     } else if (command == (uint8_t)'C') {
+        adc_stream_service.restart_pending = 0U;
         /*
          * 收到C\0后立即停止底层采样，再由poll把ADC队列中剩余字节发完。
          */
@@ -523,7 +564,6 @@ static void adc_stream_service_execute_command(uint8_t command)
             (adc_stream_service.state == ADC_STREAM_SERVICE_PAUSED)) {
             (void)adc_stream_service_stop();
         }
-        adc_stream_service.stop_requested = 1U;
     } else if (command == (uint8_t)'E') {
         /*
          * [NEW] 45 00：PB11 输出高电平，使能板级 3 V 电源轨。
@@ -638,6 +678,7 @@ platform_status_t adc_stream_service_init(void)
     adc_stream_service.rx_tail = 0U;
     adc_stream_service.paused_for_tx = 0U;
     adc_stream_service.usb_busy_active = 0U;
+    adc_stream_service.points_per_rev = (uint16_t)ADC_STREAM_SERVICE_DEFAULT_POINTS_PER_REV;
     adc_stream_service.stats.samples_sent = 0U;
     adc_stream_service.stats.samples_dropped = 0U;
     adc_stream_service.stats.commands_received = 0U;
@@ -678,9 +719,11 @@ platform_status_t adc_stream_service_init(void)
         return status;
     }
 
-    adc_config.trigger_counts_per_sample = ADC_STREAM_SERVICE_TRIGGER_COUNTS;
+    adc_config.trigger_counts_per_sample =
+        (uint16_t)(ADC_STREAM_SERVICE_ENCODER_EDGES_PER_REV /
+                   adc_stream_service.points_per_rev);
     adc_config.speed_update_ms = ADC_STREAM_SERVICE_SPEED_UPDATE_MS;
-    adc_config.encoder_counts_per_rev = ADC_STREAM_SERVICE_ENCODER_COUNTS_PER_REV;
+    adc_config.encoder_counts_per_rev = adc_stream_service.points_per_rev;
     status = adc_stream_service.adc_stream->ops->init(adc_stream_service.adc_stream, &adc_config);
     if (status != PLATFORM_OK) {
         adc_stream_service.state = ADC_STREAM_SERVICE_ERROR;
@@ -745,7 +788,17 @@ platform_status_t adc_stream_service_start(void)
         return PLATFORM_OK;
     }
 
-    adc_stream_service.stop_requested = 0U;
+    if (adc_stream_service.stop_requested != 0U) {
+        /* 旧协议 C/O 连发不带 SID。先排完旧队列，保留一次启动请求。 */
+        if ((adc_stream_service.stats.session_id == 0U) &&
+            (adc_stream_service.next_session_id == 0U)) {
+            adc_stream_service.restart_pending = 1U;
+        }
+        return PLATFORM_BUSY;
+    }
+    adc_stream_service.stats.session_id = adc_stream_service.next_session_id;
+    adc_stream_service.next_session_id = 0U;
+    adc_stream_service.stats.adler32 = 1U;
     adc_stream_service.paused_for_tx = 0U;
     adc_stream_service.usb_busy_active = 0U;
     adc_stream_service.stats.samples_sent = 0U;
@@ -769,6 +822,9 @@ platform_status_t adc_stream_service_start(void)
     status = adc_stream_service.adc_stream->ops->start(adc_stream_service.adc_stream);
     if (status == PLATFORM_OK) {
         adc_stream_service.state = ADC_STREAM_SERVICE_STREAMING;
+        if ((adc_stream_service.stats.session_id != 0U) && (adc_stream_service.report != 0)) {
+            (void)adc_stream_service.report(ADC_REPORT_START, &adc_stream_service.stats);
+        }
     }
 
     return status;
@@ -800,10 +856,135 @@ platform_status_t adc_stream_service_stop(void)
     status = adc_stream_service.adc_stream->ops->stop(adc_stream_service.adc_stream);
     if (status == PLATFORM_OK) {
         adc_stream_service.state = ADC_STREAM_SERVICE_STOPPED;
+        adc_stream_service.stop_requested = 1U;
         adc_stream_service.paused_for_tx = 0U;
     }
 
     return status;
+}
+
+/**
+ * [NEW] 应用每转采样点数（仅支持 4000/2000，且必须未在采集中）。
+ *
+ * 调用底层 platform ops->set_points_per_rev 修改 TIM2 捕获分频并同步
+ * Z 相每转期望样本数；成功后才更新 service 记录，供 D/RPM 行 ppr= 上报。
+ *
+ * @param points_per_rev 目标每转采样点数。
+ * @return PLATFORM_OK 表示已生效；其余状态表示数值非法/采集中/底层失败。
+ */
+static platform_status_t adc_stream_service_set_points_per_rev(uint16_t points_per_rev)
+{
+    platform_status_t status;
+
+    if ((points_per_rev != 4000U) && (points_per_rev != 2000U)) {
+        return PLATFORM_INVALID_PARAM;
+    }
+    if ((adc_stream_service.adc_stream == 0) ||
+        (adc_stream_service.adc_stream->ops == 0) ||
+        (adc_stream_service.adc_stream->ops->set_points_per_rev == 0)) {
+        return PLATFORM_NOT_READY;
+    }
+    if ((adc_stream_service.state == ADC_STREAM_SERVICE_STREAMING) ||
+        (adc_stream_service.state == ADC_STREAM_SERVICE_PAUSED) ||
+        (adc_stream_service.paused_for_tx != 0U)) {
+        return PLATFORM_BUSY;
+    }
+    if ((adc_stream_service.state == ADC_STREAM_SERVICE_ERROR) ||
+        (adc_stream_service.state == ADC_STREAM_SERVICE_UNINIT)) {
+        return PLATFORM_NOT_READY;
+    }
+
+    status = adc_stream_service.adc_stream->ops->set_points_per_rev(
+        adc_stream_service.adc_stream, points_per_rev);
+    if (status == PLATFORM_OK) {
+        adc_stream_service.points_per_rev = points_per_rev;
+    }
+    return status;
+}
+
+/**
+ * [NEW] 解析 USART1 文本命令行中的点数/转设置： "PPR 2000" / "PPR 4000"。
+ *
+ * 与 LUX TH= 一样由 link_service 在收到换行后按行调用；命令仅更新 RAM 状态
+ * （上电默认 4000），不回报新行，结果通过 D/RPM 行的 ppr= 字段确认。
+ * 采集中、非法数值或格式不符时静默忽略，保持当前点数不变。
+ *
+ * @param line 以 '\0' 结尾的文本行（不含 CR/LF）。
+ */
+void adc_stream_service_handle_uart_line(const char *line)
+{
+    const char *p;
+    uint32_t value = 0U;
+    uint8_t any = 0U;
+
+    if (line == 0) {
+        return;
+    }
+    if (adc_stream_service.stop_requested != 0U) {
+        return;
+    }
+    /* 只重发最后一次已停止且 SID 匹配的汇总，查询不改变启停和点数。 */
+    if (strncmp(line, "END? ", 5U) == 0) {
+        p = line + 5;
+        while ((*p >= '0') && (*p <= '9') && ((p - line) < 14)) {
+            value = value * 10U + (uint32_t)(*p++ - '0');
+        }
+        if ((*p == '\0') && (value != 0U) &&
+            (value == adc_stream_service.stats.session_id) &&
+            (adc_stream_service.state == ADC_STREAM_SERVICE_STOPPED) &&
+            (adc_stream_service.report != 0)) {
+            (void)adc_stream_service.report(ADC_REPORT_REPLAY, &adc_stream_service.stats);
+        }
+        return;
+    }
+    /* 1 至 9 位十进制会话号，旧上位机不发送，保持原裸流协议。 */
+    if (strncmp(line, "SID ", 4U) == 0) {
+        if (adc_stream_service.state != ADC_STREAM_SERVICE_STOPPED) {
+            return;
+        }
+        p = line + 4;
+        while ((*p >= '0') && (*p <= '9') && ((p - line) < 13)) {
+            value = value * 10U + (uint32_t)(*p++ - '0');
+        }
+        adc_stream_service.next_session_id = (*p == '\0') ? value : 0U;
+        return;
+    }
+    if ((line[0] != 'P') || (line[1] != 'P') || (line[2] != 'R') ||
+        ((line[3] != ' ') && (line[3] != '\t'))) {
+        return;
+    }
+
+    p = &line[4];
+    while ((*p == ' ') || (*p == '\t')) {
+        p++;
+    }
+    while ((*p >= '0') && (*p <= '9')) {
+        value = (value * 10U) + (uint32_t)(*p - '0');
+        if (value > 65535U) {
+            return;
+        }
+        any = 1U;
+        p++;
+    }
+    while ((*p == ' ') || (*p == '\t')) {
+        p++;
+    }
+    if ((any == 0U) || (*p != '\0')) {
+        return;
+    }
+    if ((value != 4000U) && (value != 2000U)) {
+        return;
+    }
+
+    (void)adc_stream_service_set_points_per_rev((uint16_t)value);
+}
+
+/**
+ * [NEW] 获取当前每转采样点数（默认 4000，可由 PPR 命令切换为 2000）。
+ */
+uint16_t adc_stream_service_get_points_per_rev(void)
+{
+    return adc_stream_service.points_per_rev;
 }
 
 /**

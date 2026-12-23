@@ -78,6 +78,8 @@ typedef void (*platform_adc_stream_sample_callback_t)(platform_adc_stream_t *str
  * @param stop 停止采样，并让底层尽量吐出 DMA 中剩余数据。
  * @param pause 暂停新的采样触发，常用于 USB 发送压力大时保护队列。
  * @param resume 恢复 pause 后的采样触发。
+ * @param set_points_per_rev 设置每转采样点数（4000/2000），仅未采集状态允许；
+ *        由底层调整编码器边沿分频（如 TIM2 输入捕获预分频）并同步每转期望样本数。
  * @param set_sample_callback 注册一批采样到达时的回调。
  * @param get_speed_update 读取最近一次转速更新。
  * @param get_state 获取采样流当前状态。
@@ -89,6 +91,8 @@ typedef struct {
     platform_status_t (*stop)(platform_adc_stream_t *stream);
     platform_status_t (*pause)(platform_adc_stream_t *stream);
     platform_status_t (*resume)(platform_adc_stream_t *stream);
+    platform_status_t (*set_points_per_rev)(platform_adc_stream_t *stream,
+                                            uint16_t points_per_rev);
     platform_status_t (*set_sample_callback)(platform_adc_stream_t *stream,
                                              platform_adc_stream_sample_callback_t callback,
                                              void *context);

@@ -138,6 +138,16 @@ void dtu_service_request_upload(void);
 uint8_t dtu_service_submit_telemetry(const uint8_t *json, uint32_t length);
 
 /**
+ * @brief 提交一条 MCU 自建的光照 JSON（BH1750 自动上报），排队经 YB4G
+ * 通道转发给服务器；与定位/仪器状态共用同一条通道，互斥排队。
+ *
+ * @param json 指向 UTF-8 JSON 原文。
+ * @param length JSON 字节数，不能超过 512 字节。
+ * @return 1 表示已接受并排队；0 表示长度非法或通道正被占用。
+ */
+uint8_t dtu_service_submit_lux(const uint8_t *json, uint32_t length);
+
+/**
  * @brief 获取状态快照。
  *
  * 返回内部静态对象指针，只读；内容在下次 poll 前有效。
@@ -150,11 +160,13 @@ const dtu_service_status_t *dtu_service_get_status(void);
  * @param status 输出服务器 YBAK STATUS。
  * @param msg_id 输出 MSG_ID。
  * @param crc_ok 输出 YBAK CRC 是否正确。
+ * @param source 输出上传来源（0 无 / 1 定位 / 2 仪器状态 / 3 自动光照）。
  * @return 1 表示取到事件；0 表示没有。
  */
 uint8_t dtu_service_take_server_ack(uint8_t *status,
                                     uint32_t *msg_id,
-                                    uint8_t *crc_ok);
+                                    uint8_t *crc_ok,
+                                    uint8_t *source);
 
 /**
  * @brief 定位来源名称："GNSS" / "LBS" / ""。

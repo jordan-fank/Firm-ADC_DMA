@@ -163,9 +163,9 @@ static void vendor_stepper_gpio_init(void)
 /**
  * @brief TIM4 初始化：1 MHz 计数、PWM1、更新中断、NVIC。
  *
- * 更新中断优先级放在抢占 0、子优先级 5：
- *   - 与 DMA2_Stream0（抢占 0）同级，不会打断 ADC 采样主通路；
- *   - 高于 USB OTG（抢占 1），避免 USB 长中断把脉冲停止推迟太多。
+ * 更新中断优先级放在抢占 1、子优先级 1：
+ *   - 与 DMA2_Stream0（抢占 1）同级，不会打断 ADC 采样主通路；
+ *   - 高于 USB OTG（抢占 2），避免 USB 长中断把脉冲停止推迟太多。
  */
 static void vendor_stepper_timer_init(void)
 {
@@ -190,10 +190,10 @@ static void vendor_stepper_timer_init(void)
     TIM_ITConfig(VENDOR_STEPPER_TIM, TIM_IT_Update, DISABLE);
     TIM_ClearITPendingBit(VENDOR_STEPPER_TIM, TIM_IT_Update);
 
-    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_1);
+    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
     nvic.NVIC_IRQChannel = TIM4_IRQn;
-    nvic.NVIC_IRQChannelPreemptionPriority = 0U;
-    nvic.NVIC_IRQChannelSubPriority = 5U;
+    nvic.NVIC_IRQChannelPreemptionPriority = 1U;
+    nvic.NVIC_IRQChannelSubPriority = 1U;
     nvic.NVIC_IRQChannelCmd = ENABLE;
     NVIC_Init(&nvic);
 }

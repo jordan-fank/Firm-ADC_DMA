@@ -181,6 +181,8 @@ __ALIGN_BEGIN uint8_t CmdBuff[CDC_CMD_PACKET_SZE] __ALIGN_END ;
 
 __IO uint32_t APP_Rx_ptr_in  = 0;
 __IO uint32_t APP_Rx_ptr_out = 0;
+/* 单调完成计数，USB 重新枚举不能把丢掉的队列算作已发送。 */
+__IO uint32_t APP_Tx_completed = 0;
 __IO uint32_t APP_Rx_length  = 0;
 
 __IO uint8_t  USB_Tx_State = USB_CDC_IDLE;
@@ -623,6 +625,10 @@ uint8_t  usbd_cdc_DataIn (void *pdev, uint8_t epnum)
   if (USB_Tx_State == USB_CDC_BUSY)
   {
     completed_length = APP_Rx_length;
+    if (epnum != (CDC_IN_EP & 0x7FU)) {
+      return USBD_OK;
+    }
+    APP_Tx_completed += completed_length;
     new_out = APP_Rx_ptr_out + completed_length;
     if (new_out >= APP_RX_DATA_SIZE)
     {

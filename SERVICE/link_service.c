@@ -12,6 +12,7 @@
 #include "link_service.h"
 #include "adc_stream_service.h"
 #include "dtu_service.h"
+#include "light_service.h"
 #include "platform_board.h"
 #include "platform_time.h"
 #include <stdio.h>
@@ -28,6 +29,7 @@
 #define LINK_SERVICE_EVENT_BUF_SIZE     768U
 #define LINK_SERVICE_EVENT_FRAME_SIZE   (9U + LINK_SERVICE_EVENT_BUF_SIZE + 2U)
 #define LINK_SERVICE_EVENT_QUEUE_SIZE   8U
+#define LINK_SERVICE_LINE_SIZE          64U
 
 #define LINK_TYPE_HELLO                 0x01U
 #define LINK_TYPE_BYE                   0x02U
@@ -62,6 +64,7 @@ typedef struct {
     uint8_t type;
     uint8_t a;
     uint8_t c;
+    uint8_t d;
     uint16_t seq;
     uint32_t b;
 } link_service_event_t;
@@ -72,6 +75,9 @@ typedef struct {
 typedef struct {
     link_service_mode_t mode;
     platform_byte_stream_t *byte_stream;
+    platform_debug_uart_t *debug_uart;
+    char line_buf[LINK_SERVICE_LINE_SIZE];
+    uint16_t line_len;
     uint8_t rx_ring[LINK_SERVICE_RX_RING_SIZE];
     volatile uint32_t rx_head;
     volatile uint32_t rx_tail;
@@ -102,15 +108,12 @@ typedef struct {
 
 static link_service_t link_service;
 
-static void link_service_rx_callback(platform_byte_stream_t *stream,
-                                     const uint8_t *data,
-                                     uint32_t length,
-                                     void *context);
 static void link_service_parse_byte(uint8_t byte);
 static void link_service_handle_frame(const uint8_t *frame, uint32_t total);
 static void link_service_feed_legacy(uint8_t byte);
 static void link_service_queue_event(uint8_t type, uint16_t seq,
-                                     uint8_t a, uint32_t b, uint8_t c);
+                                     uint8_t a, uint32_t b, uint8_t c,
+                                     uint8_t d);
 static void link_service_process_dtu(void);
 static void link_service_send_pending_event(void);
 static uint32_t link_service_build_dtu_status(uint8_t *buf, uint32_t capacity);
@@ -211,27 +214,53 @@ static void link_service_send_pending_status(void)
         return;
     }
 
-    if ((link_service.byte_stream == 0) ||
-        (link_service.byte_stream->ops == 0) ||
-        (link_service.byte_stream->ops->send == 0)) {
+    if ((link_service.debug_uart == 0) ||
+        (link_service.debug_uart->ops == 0) ||
+        (link_service.debug_uart->ops->write_bytes == 0)) {
         return;
     }
 
-    status = link_service.byte_stream->ops->send(link_service.byte_stream,
-                                                 link_service.status_buf,
-                                                 link_service.status_len);
+    status = link_service.debug_uart->ops->write_bytes(
+        link_service.debug_uart,
+        link_service.status_buf,
+        link_service.status_len);
     if (status == PLATFORM_OK) {
         link_service.status_pending = 0U;
     }
 }
 
 /**
- * @brief 把非帧字节交给 ADC 服务的旧命令解析器。
+ * @brief 把非帧字节交给旧命令解析器，并累积 USART1 ASCII 命令行。
+ *
+ * 1. 原样转给 adc_stream_service_feed_rx，保留 O\0/C\0/E\0/D\0 命令语义；
+ * 2. 可打印字符累积到行缓冲，收到 '\n' 时分发给 light_service（如 LUX TH=500）
+ *    和 adc_stream_service（如 PPR 2000/4000）解析；
+ *    二进制字节会清空行缓冲，不会污染下一行。
  */
 static void link_service_feed_legacy(uint8_t byte)
 {
     adc_stream_service_feed_rx(&byte, 1U);
     link_service.stats.legacy_bytes++;
+
+    if (byte == (uint8_t)'\n') {
+        if (link_service.line_len > 0U) {
+            link_service.line_buf[link_service.line_len] = '\0';
+            light_service_handle_uart_line(link_service.line_buf);
+            /* [NEW] PPR 2000/4000 文本命令（非采集态切每转点数）。 */
+            adc_stream_service_handle_uart_line(link_service.line_buf);
+            link_service.line_len = 0U;
+        }
+    } else if (byte == (uint8_t)'\r') {
+        /* 忽略 CR，等待 LF 结束本行。 */
+    } else if ((byte >= 0x20U) && (byte <= 0x7EU)) {
+        if ((uint32_t)link_service.line_len + 1U < sizeof(link_service.line_buf)) {
+            link_service.line_buf[link_service.line_len++] = (char)byte;
+        } else {
+            link_service.line_len = 0U;
+        }
+    } else {
+        link_service.line_len = 0U;
+    }
 }
 
 /**
@@ -257,7 +286,8 @@ static void link_service_put_le32(uint8_t *dst, uint32_t value)
  * @brief 把一条 DTU 事件放入待发队列。
  */
 static void link_service_queue_event(uint8_t type, uint16_t seq,
-                                     uint8_t a, uint32_t b, uint8_t c)
+                                     uint8_t a, uint32_t b, uint8_t c,
+                                     uint8_t d)
 {
     uint8_t next = (uint8_t)((link_service.event_head + 1U) %
                              LINK_SERVICE_EVENT_QUEUE_SIZE);
@@ -272,6 +302,7 @@ static void link_service_queue_event(uint8_t type, uint16_t seq,
     link_service.events[link_service.event_head].a = a;
     link_service.events[link_service.event_head].b = b;
     link_service.events[link_service.event_head].c = c;
+    link_service.events[link_service.event_head].d = d;
     link_service.event_head = next;
 }
 
@@ -392,6 +423,7 @@ static void link_service_process_dtu(void)
     uint8_t ack_status;
     uint32_t ack_msg_id;
     uint8_t ack_crc;
+    uint8_t ack_source;
     uint8_t i;
 
     if ((link_service.dtu_status_req_active != 0U) &&
@@ -400,7 +432,7 @@ static void link_service_process_dtu(void)
           LINK_DTU_QUERY_TIMEOUT_MS))) {
         link_service_queue_event(LINK_TYPE_DTU_STATUS,
                                  link_service.dtu_status_req_seq,
-                                 0U, 0U, 0U);
+                                 0U, 0U, 0U, 0U);
         link_service.dtu_status_req_active = 0U;
     }
 
@@ -412,17 +444,17 @@ static void link_service_process_dtu(void)
                           1U : 0U;
         link_service_queue_event(LINK_TYPE_LOCATION,
                                  link_service.loc_req_seq,
-                                 timeout, 0U, 0U);
+                                 timeout, 0U, 0U, 0U);
         link_service.loc_req_active = 0U;
     }
 
     for (i = 0U; i < 4U; i++) {
         if (dtu_service_take_server_ack(&ack_status, &ack_msg_id,
-                                        &ack_crc) == 0U) {
+                                        &ack_crc, &ack_source) == 0U) {
             break;
         }
         link_service_queue_event(LINK_TYPE_SERVER_ACK, 0U,
-                                 ack_status, ack_msg_id, ack_crc);
+                                 ack_status, ack_msg_id, ack_crc, ack_source);
     }
 }
 
@@ -443,9 +475,9 @@ static void link_service_send_pending_event(void)
     if (link_service.status_pending != 0U) {
         return;
     }
-    if ((link_service.byte_stream == 0) ||
-        (link_service.byte_stream->ops == 0) ||
-        (link_service.byte_stream->ops->send == 0)) {
+    if ((link_service.debug_uart == 0) ||
+        (link_service.debug_uart->ops == 0) ||
+        (link_service.debug_uart->ops->write_bytes == 0)) {
         return;
     }
 
@@ -468,7 +500,8 @@ static void link_service_send_pending_event(void)
         link_service.event_buf[0] = event->a;
         link_service_put_le32(&link_service.event_buf[1], event->b);
         link_service.event_buf[5] = event->c;
-        payload_len = 6U;
+        link_service.event_buf[6] = event->d;
+        payload_len = 7U;
         flags = (event->a == 0U) ? LINK_FLAG_ACK : 0U;
         break;
 
@@ -489,9 +522,10 @@ static void link_service_send_pending_event(void)
                                      event->seq,
                                      link_service.event_buf,
                                      (uint16_t)payload_len);
-    status = link_service.byte_stream->ops->send(link_service.byte_stream,
-                                                 link_service.event_frame,
-                                                 total);
+    status = link_service.debug_uart->ops->write_bytes(
+        link_service.debug_uart,
+        link_service.event_frame,
+        total);
     if (status == PLATFORM_OK) {
         link_service.event_tail = (uint8_t)((link_service.event_tail + 1U) %
                                             LINK_SERVICE_EVENT_QUEUE_SIZE);
@@ -510,7 +544,6 @@ static void link_service_handle_frame(const uint8_t *frame, uint32_t total)
     const uint8_t *payload = &frame[9];
     uint16_t payload_len = (uint16_t)((uint16_t)frame[7] |
                                       ((uint16_t)frame[8] << 8));
-    adc_stream_service_state_t adc_state;
     const dtu_service_status_t *dtu_status;
 
     (void)total;
@@ -518,15 +551,10 @@ static void link_service_handle_frame(const uint8_t *frame, uint32_t total)
     (void)payload_len;
 
     if (type == LINK_TYPE_HELLO) {
-        adc_state = adc_stream_service_get_state();
-        if ((adc_state == ADC_STREAM_SERVICE_STREAMING) ||
-            (adc_state == ADC_STREAM_SERVICE_PAUSED)) {
-            uint8_t error_code = LINK_ERR_BUSY;
-            link_service_queue_status(LINK_TYPE_ERROR, 0U, seq,
-                                      &error_code, 1U);
-            return;
-        }
-
+        /*
+         * 控制链路已与 USB ADC 通道解耦：采集中也允许握手切换，
+         * 不再返回 ERROR(BUSY)，避免 4G 状态查询被采集状态阻塞。
+         */
         link_service.mode = LINK_SERVICE_MODE_FRAMED;
         link_service.status_pending = 0U;
         link_service.dtu_status_req_active = 0U;
@@ -547,15 +575,6 @@ static void link_service_handle_frame(const uint8_t *frame, uint32_t total)
     }
 
     if (type == LINK_TYPE_BYE) {
-        adc_state = adc_stream_service_get_state();
-        if ((adc_state == ADC_STREAM_SERVICE_STREAMING) ||
-            (adc_state == ADC_STREAM_SERVICE_PAUSED)) {
-            uint8_t error_code = LINK_ERR_BUSY;
-            link_service_queue_status(LINK_TYPE_ERROR, 0U, seq,
-                                      &error_code, 1U);
-            return;
-        }
-
         link_service.mode = LINK_SERVICE_MODE_LEGACY;
         link_service.status_pending = 0U;
         link_service.dtu_status_req_active = 0U;
@@ -698,71 +717,33 @@ static void link_service_parse_byte(uint8_t byte)
 }
 
 /**
- * @brief USB RX 回调：只把字节写入 link RX ring，不在中断里解析。
- */
-static void link_service_rx_callback(platform_byte_stream_t *stream,
-                                     const uint8_t *data,
-                                     uint32_t length,
-                                     void *context)
-{
-    link_service_t *self = (link_service_t *)context;
-    uint32_t i;
-    uint32_t next;
-
-    (void)stream;
-
-    if ((self == 0) || (data == 0) || (length == 0U)) {
-        return;
-    }
-
-    for (i = 0U; i < length; i++) {
-        next = self->rx_head + 1U;
-        if (next >= LINK_SERVICE_RX_RING_SIZE) {
-            next = 0U;
-        }
-
-        if (next == self->rx_tail) {
-            self->stats.rx_dropped += (length - i);
-            break;
-        }
-
-        self->rx_ring[self->rx_head] = data[i];
-        self->rx_head = next;
-        self->stats.rx_bytes++;
-    }
-}
-
-/**
- * @brief 初始化 link service。
+ * @brief 初始化 link service（控制/4G 链路改走 USART1 调试串口）。
+ *
+ * 注意：本函数不再接管 USB RX 回调，也不再给 ADC 服务设置分帧发送钩子；
+ * USB CDC 始终保持 ADC 裸字节流。旧命令 O\0/C\0/E\0/D\0 若从旧上位机的
+ * USB 口发来，仍由 adc_stream_service 自带的 USB 回调处理，保持兼容。
  */
 platform_status_t link_service_init(void)
 {
     const platform_board_t *board = platform_board_get();
-    platform_status_t status;
 
-    if ((board == 0) || (board->byte_stream == 0) ||
-        (board->byte_stream->ops == 0) ||
-        (board->byte_stream->ops->set_rx_callback == 0)) {
+    if ((board == 0) || (board->debug_uart == 0) ||
+        (board->debug_uart->ops == 0) ||
+        (board->debug_uart->ops->read_bytes == 0) ||
+        (board->debug_uart->ops->write_bytes == 0)) {
         return PLATFORM_NOT_READY;
     }
 
     memset(&link_service, 0, sizeof(link_service));
     link_service.byte_stream = board->byte_stream;
+    link_service.debug_uart = board->debug_uart;
     link_service.mode = LINK_SERVICE_MODE_LEGACY;
 
-    status = board->byte_stream->ops->set_rx_callback(board->byte_stream,
-                                                      link_service_rx_callback,
-                                                      &link_service);
-    if (status != PLATFORM_OK) {
-        return status;
-    }
-
-    adc_stream_service_set_tx_handler(link_service_send_adc_data);
     return PLATFORM_OK;
 }
 
 /**
- * @brief USB 重新枚举/断开时请求恢复 LEGACY。
+ * @brief 请求恢复 LEGACY 模式（保留接口供应用层主动调用）。
  */
 void link_service_reset_to_legacy(void)
 {
@@ -770,13 +751,16 @@ void link_service_reset_to_legacy(void)
 }
 
 /**
- * @brief 主循环轮询：解析 RX ring 并发送待发状态帧。
+ * @brief 主循环轮询：从 USART1 读取字节并解析 AA55 帧/旧命令/文本行。
  */
 void link_service_poll(void)
 {
-    uint8_t byte;
+    uint8_t chunk[64];
+    uint16_t count;
+    uint16_t i;
     uint8_t ack_status;
     uint8_t ack_crc;
+    uint8_t ack_source;
     uint32_t ack_msg_id;
 
     if (link_service.reset_requested != 0U) {
@@ -789,31 +773,33 @@ void link_service_poll(void)
         link_service.event_tail = 0U;
         link_service.parse_len = 0U;
         link_service.parse_total = 0U;
-        link_service.rx_head = 0U;
-        link_service.rx_tail = 0U;
+        link_service.line_len = 0U;
     }
 
-    while (link_service.rx_tail != link_service.rx_head) {
-        byte = link_service.rx_ring[link_service.rx_tail];
-        link_service.rx_tail++;
-        if (link_service.rx_tail >= LINK_SERVICE_RX_RING_SIZE) {
-            link_service.rx_tail = 0U;
+    if ((link_service.debug_uart != 0) &&
+        (link_service.debug_uart->ops != 0) &&
+        (link_service.debug_uart->ops->read_bytes != 0)) {
+        while ((count = link_service.debug_uart->ops->read_bytes(
+                    link_service.debug_uart, chunk, (uint16_t)sizeof(chunk))) > 0U) {
+            link_service.stats.rx_bytes += (uint32_t)count;
+            for (i = 0U; i < count; i++) {
+                link_service_parse_byte(chunk[i]);
+            }
         }
-        link_service_parse_byte(byte);
     }
 
     link_service_send_pending_status();
 
     /*
-     * 只有 FRAMED 模式才允许把 DTU_STATUS/LOCATION/SERVER_ACK 写进 USB 流。
-     * LEGACY 下这些字节会被旧上位机当成 ADC 采样，绝对不能发送；
-     * 同时丢弃 LEGACY 期间产生的服务器 ACK，避免下次握手后补发旧事件。
+     * 只有 FRAMED 模式才允许向 USART1 发送 DTU_STATUS/LOCATION/SERVER_ACK。
+     * LEGACY 下丢弃期间产生的服务器 ACK，避免下次握手后补发旧事件。
      */
     if (link_service.mode == LINK_SERVICE_MODE_FRAMED) {
         link_service_process_dtu();
         link_service_send_pending_event();
     } else {
-        (void)dtu_service_take_server_ack(&ack_status, &ack_msg_id, &ack_crc);
+        (void)dtu_service_take_server_ack(&ack_status, &ack_msg_id, &ack_crc,
+                                          &ack_source);
         link_service.dtu_status_req_active = 0U;
         link_service.loc_req_active = 0U;
         link_service.event_head = 0U;
@@ -822,14 +808,14 @@ void link_service_poll(void)
 }
 
 /**
- * @brief ADC 数据发送钩子。
+ * @brief 兼容旧接口：始终把 ADC 字节以裸流形式写入 USB 数据口。
+ *
+ * 当前 firmware 不再把 ADC 数据包装成 AA55 ADC_DATA 帧；
+ * 新固件也不再把该函数注册给 adc_stream_service，USB 由 service 原路径直发。
  */
 platform_status_t link_service_send_adc_data(const uint8_t *data,
                                             uint32_t length)
 {
-    platform_status_t status;
-    uint32_t total;
-
     if ((data == 0) && (length > 0U)) {
         return PLATFORM_INVALID_PARAM;
     }
@@ -840,31 +826,9 @@ platform_status_t link_service_send_adc_data(const uint8_t *data,
         return PLATFORM_NOT_READY;
     }
 
-    if (length > 512U) {
-        return PLATFORM_INVALID_PARAM;
-    }
-
-    if (link_service.mode == LINK_SERVICE_MODE_LEGACY) {
-        return link_service.byte_stream->ops->send(link_service.byte_stream,
-                                                   data,
-                                                   length);
-    }
-
-    total = link_service_build_frame(link_service.adc_frame,
-                                     LINK_TYPE_ADC_DATA,
-                                     0U,
-                                     link_service.adc_seq,
-                                     data,
-                                     (uint16_t)length);
-    status = link_service.byte_stream->ops->send(link_service.byte_stream,
-                                                 link_service.adc_frame,
-                                                 total);
-    if (status == PLATFORM_OK) {
-        link_service.adc_seq++;
-        link_service.stats.tx_adc_bytes += length;
-    }
-
-    return status;
+    return link_service.byte_stream->ops->send(link_service.byte_stream,
+                                               data,
+                                               length);
 }
 
 /**

@@ -8,13 +8,35 @@
 
 #include <stdint.h>
 
+/* 只在停止后读取，避免将数组复制放进采集临界区。 */
+#define VENDOR_ADC_REV_LOG_SIZE 16U
+typedef struct {
+    uint32_t index;
+    uint32_t samples;
+} vendor_adc_rev_event_t;
+
+typedef struct {
+    uint32_t count;
+    uint32_t z_preemptions; /* 采集期间 Z 中断抢占 ADC DMA 的次数 */
+    uint32_t dma_late;      /* DMA 边界积压或取样期间跨界，可能覆盖 */
+    uint32_t trigger_total;    /* 停止后实际触发累计值 */
+    uint32_t trigger_mismatch; /* Z 沿触发与 DMA 进度异常或收尾不一致 */
+    uint32_t in_flight;        /* Z 沿有一个转换尚未搬完的次数 */
+    uint32_t dma_bad_rev;      /* 按 DMA 完成量计算的异常区间，仅供对照 */
+    uint32_t peak;  /* 相对首个 Z 沿的最大累计绝对偏差 */
+    vendor_adc_rev_event_t events[VENDOR_ADC_REV_LOG_SIZE];
+} vendor_adc_rev_log_t;
+
+const vendor_adc_rev_log_t *vendor_adc_stopped_rev_log(void);
+
 /**
  * @brief STM32 编码器触发 ADC vendor 层状态码。
  */
 typedef enum {
     VENDOR_STM32_ENCODER_ADC_OK = 0,
     VENDOR_STM32_ENCODER_ADC_ERROR,
-    VENDOR_STM32_ENCODER_ADC_INVALID_PARAM
+    VENDOR_STM32_ENCODER_ADC_INVALID_PARAM,
+    VENDOR_STM32_ENCODER_ADC_BUSY
 } vendor_stm32_encoder_adc_status_t;
 
 /**
@@ -33,9 +55,10 @@ typedef void (*vendor_stm32_encoder_adc_sample_handler_t)(const uint8_t *samples
  *
  * @param trigger_counts_per_sample 保留的接口参数；新板固定为PA5每个上升沿触发一次ADC。
  * @param speed_update_ms Z相转速结果的上报周期，同时作为停转超时。
- * @param encoder_counts_per_rev 保留的编码器参数；Z相周期测速不再使用它换算RPM。
- * @param irq_preempt_priority DMA 中断抢占优先级；Z 相 EXTI 使用低一级的优先级。
- * @param irq_sub_priority DMA 中断子优先级；Z 相 EXTI 使用低一级的子优先级。
+ * @param encoder_counts_per_rev 每转期望样本数（4000）；用于 Z 相每转样本数/缺口统计，
+ *        Z 相周期测速本身不使用它换算 RPM。
+ * @param irq_preempt_priority Z 相 EXTI 中断抢占优先级（0，高于 ADC DMA 的 1）。
+ * @param irq_sub_priority Z 相 EXTI 中断子优先级（0~3）。
  */
 typedef struct {
     uint16_t trigger_counts_per_sample;
@@ -59,7 +82,7 @@ typedef struct {
 /**
  * @brief 编码器/ADC/DMA 采集链路的调试快照。
  *
- * 每次开始新的采集时所有计数器清零。快照在关中断区间内一次性复制，
+ * 每次开始新的采集时所有计数器清零。快照复制期间如遇计数变化则重读，
  * 因此主循环的 UART 遥测不会读到“半更新”的中断统计。
  *
  * 字段说明：
@@ -83,6 +106,10 @@ typedef struct {
  *   phase_b_level           PA5（B 相）当前电平
  *   tim2_capture_seen       TIM2 是否发生过 CC1 捕获
  *   tim2_capture_overflow   TIM2 CC1 捕获溢出标志
+ *   rev_samples             最近一个有效 Z 周期的硬件触发数（正常应等于每转点数，如 4000）
+ *   bad_rev_count           硬件触发数 != 每转点数的转数累计
+ *   gap_samples             累计少于预期（丢失）的样本数
+ *   extra_samples           累计多于预期（多触发）的样本数
  */
 typedef struct {
     uint32_t timestamp_us;
@@ -109,6 +136,13 @@ typedef struct {
     uint8_t phase_b_level;
     uint8_t tim2_capture_seen;
     uint8_t tim2_capture_overflow;
+    uint32_t rev_samples;
+    uint32_t bad_rev_count;
+    uint32_t gap_samples;
+    uint32_t extra_samples;
+    uint32_t valid_z_count;
+    uint32_t first_z_sample;
+    uint32_t last_z_sample;
 } vendor_stm32_encoder_adc_debug_t;
 
 /**
@@ -135,9 +169,24 @@ void vendor_stm32_encoder_adc_stop(void);
 void vendor_stm32_encoder_adc_pause(void);
 
 /**
- * @brief 恢复 ADC 采样。
+ * @brief 恢复 ADC 采样（Z 对齐 + tSTAB）。
+ *
+ * @return VENDOR_STM32_ENCODER_ADC_BUSY 表示暂停后仍在等待下一个有效 Z 沿
+ *         （调用方应稍后重试）；OK 表示已恢复；其他值表示错误。
  */
-void vendor_stm32_encoder_adc_resume(void);
+vendor_stm32_encoder_adc_status_t vendor_stm32_encoder_adc_resume(void);
+
+/**
+ * [NEW] 设置每转采样点数（4000 / 2000；底层按 1/2 分频 TIM2 输入捕获）。
+ *
+ * 只允许在未采集状态调用（TIM2 停止时改写输入捕获预分频）；同时更新
+ * Z 相每转样本数期望值，保证 D 行 zc/zb/zg/ze 在 2000 点/转下仍然正确。
+ * 兼容支持 1000 / 500（分频 4 / 8），当前服务层只开放 4000 / 2000。
+ *
+ * @param points_per_rev 每转采样点数。
+ * @return OK 表示已应用；BUSY 表示正在采集；INVALID_PARAM 表示不支持的数值。
+ */
+vendor_stm32_encoder_adc_status_t vendor_stm32_encoder_adc_set_points_per_rev(uint16_t points_per_rev);
 
 /**
  * [NEW] 控制板级使能引脚 PB11。

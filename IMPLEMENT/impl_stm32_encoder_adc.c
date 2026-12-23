@@ -44,6 +44,8 @@ static platform_status_t impl_stm32_encoder_adc_start(platform_adc_stream_t *str
 static platform_status_t impl_stm32_encoder_adc_stop(platform_adc_stream_t *stream);
 static platform_status_t impl_stm32_encoder_adc_pause(platform_adc_stream_t *stream);
 static platform_status_t impl_stm32_encoder_adc_resume(platform_adc_stream_t *stream);
+static platform_status_t impl_stm32_encoder_adc_set_points_per_rev(platform_adc_stream_t *stream,
+                                                                   uint16_t points_per_rev);
 static platform_status_t impl_stm32_encoder_adc_set_sample_callback(platform_adc_stream_t *stream,
                                                                     platform_adc_stream_sample_callback_t callback,
                                                                     void *context);
@@ -62,6 +64,7 @@ static const platform_adc_stream_ops_t impl_stm32_encoder_adc_ops = {
     impl_stm32_encoder_adc_stop,
     impl_stm32_encoder_adc_pause,
     impl_stm32_encoder_adc_resume,
+    impl_stm32_encoder_adc_set_points_per_rev,
     impl_stm32_encoder_adc_set_sample_callback,
     impl_stm32_encoder_adc_get_speed_update,
     impl_stm32_encoder_adc_get_state
@@ -143,8 +146,9 @@ static platform_status_t impl_stm32_encoder_adc_init(platform_adc_stream_t *stre
     vendor_config.trigger_counts_per_sample = config->trigger_counts_per_sample;
     vendor_config.speed_update_ms = config->speed_update_ms;
     vendor_config.encoder_counts_per_rev = config->encoder_counts_per_rev;
-    vendor_config.irq_preempt_priority = 1U;
-    vendor_config.irq_sub_priority = 2U;
+    /* Z 优先于 ADC DMA，避免 512 点搬运阻塞每圈定位。 */
+    vendor_config.irq_preempt_priority = 0U;
+    vendor_config.irq_sub_priority = 0U;
 
     vendor_stm32_encoder_adc_set_sample_handler(impl_stm32_encoder_adc_vendor_sample, self);
 
@@ -227,14 +231,16 @@ static platform_status_t impl_stm32_encoder_adc_pause(platform_adc_stream_t *str
 }
 
 /**
- * @brief 恢复 pause 后的 ADC 采样。
+ * @brief 恢复 pause 后的 ADC 采样（[NEW] 等下一个 Z 沿对齐后再恢复）。
  *
  * @param stream platform ADC 采样流对象。
- * @return PLATFORM_OK 表示已经重新进入 RUNNING 状态。
+ * @return PLATFORM_OK 表示已经重新进入 RUNNING 状态；
+ *         PLATFORM_BUSY 表示仍在等待 Z 沿（调用方保持 PAUSED 并稍后重试）。
  */
 static platform_status_t impl_stm32_encoder_adc_resume(platform_adc_stream_t *stream)
 {
     impl_stm32_encoder_adc_t *self = impl_stm32_encoder_adc_from_stream(stream);
+    vendor_stm32_encoder_adc_status_t status;
 
     if (self == 0) {
         return PLATFORM_INVALID_PARAM;
@@ -244,9 +250,54 @@ static platform_status_t impl_stm32_encoder_adc_resume(platform_adc_stream_t *st
         return PLATFORM_NOT_READY;
     }
 
-    vendor_stm32_encoder_adc_resume();
+    status = vendor_stm32_encoder_adc_resume();
+    if (status == VENDOR_STM32_ENCODER_ADC_BUSY) {
+        return PLATFORM_BUSY;
+    }
+    if (status != VENDOR_STM32_ENCODER_ADC_OK) {
+        return PLATFORM_ERROR;
+    }
     self->state = PLATFORM_ADC_STREAM_RUNNING;
     return PLATFORM_OK;
+}
+
+/**
+ * [NEW] 设置每转采样点数（4000 / 2000）。
+ *
+ * 仅未采集状态允许；RUNNING/PAUSED 返回 PLATFORM_BUSY。
+ *
+ * @param stream platform ADC 采样流对象。
+ * @param points_per_rev 每转采样点数。
+ * @return PLATFORM_OK 表示已应用；PLATFORM_BUSY 表示正在采集。
+ */
+static platform_status_t impl_stm32_encoder_adc_set_points_per_rev(platform_adc_stream_t *stream,
+                                                                   uint16_t points_per_rev)
+{
+    impl_stm32_encoder_adc_t *self = impl_stm32_encoder_adc_from_stream(stream);
+    vendor_stm32_encoder_adc_status_t status;
+
+    if (self == 0) {
+        return PLATFORM_INVALID_PARAM;
+    }
+    if (self->state == PLATFORM_ADC_STREAM_UNINIT) {
+        return PLATFORM_NOT_READY;
+    }
+    if ((self->state == PLATFORM_ADC_STREAM_RUNNING) ||
+        (self->state == PLATFORM_ADC_STREAM_PAUSED)) {
+        return PLATFORM_BUSY;
+    }
+
+    status = vendor_stm32_encoder_adc_set_points_per_rev(points_per_rev);
+    if (status == VENDOR_STM32_ENCODER_ADC_OK) {
+        return PLATFORM_OK;
+    }
+    if (status == VENDOR_STM32_ENCODER_ADC_BUSY) {
+        return PLATFORM_BUSY;
+    }
+    if (status == VENDOR_STM32_ENCODER_ADC_INVALID_PARAM) {
+        return PLATFORM_INVALID_PARAM;
+    }
+    return PLATFORM_ERROR;
 }
 
 /**

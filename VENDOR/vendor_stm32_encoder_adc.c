@@ -9,6 +9,7 @@
  *
  * 关键设计：
  *   - TIM2 只负责触发：PA5 上升沿经输入捕获产生 TRGO，不产生 CPU 中断；
+ *   - TIM3 经 ITR1 对同一 TRGO 计数，独立核验硬件触发数与 DMA 完成量；
  *   - DMA 工作在循环模式，半满/满中断各提交半圈（512 个）采样；
  *   - vendor_adc_dma_emit_position 记录“已经提交给上层”的位置，
  *     正常中断和 stop 冲刷共用该游标，保证停止时不漏数据、不重复提交。
@@ -34,7 +35,7 @@
  * 8000 rpm 约 533.3 kSa/s（余量约 5%），7500 rpm 约 500 kSa/s（余量约 12.5%）。
  * 若需要更长采样孔径/更低噪声，可改 112 周期（约 4500 rpm）或 144 周期（约 3552 rpm）。
  */
-#define VENDOR_ADC_SAMPLE_TIME             ADC_SampleTime_144Cycles
+#define VENDOR_ADC_SAMPLE_TIME             ADC_SampleTime_28Cycles
 /* 默认每个 PA5 上升沿产生 1 次 ADC 触发。 */
 #define VENDOR_ADC_DEFAULT_TRIGGER_COUNTS  1U
 #define VENDOR_ADC_DEFAULT_SPEED_MS        500U    /* 转速上报/停转超时周期：500 ms */
@@ -42,7 +43,7 @@
 /* ADC DMA 环形缓冲区大小，一半大小对应一次半满/满中断搬运量。 */
 #define VENDOR_ADC_DMA_BUFFER_SIZE         1024U
 #define VENDOR_ADC_DMA_HALF_SIZE           (VENDOR_ADC_DMA_BUFFER_SIZE / 2U)
-#define VENDOR_ADC_DMA_IRQ_PREEMPT_PRIORITY 0U
+#define VENDOR_ADC_DMA_IRQ_PREEMPT_PRIORITY 1U
 #define VENDOR_ADC_DMA_IRQ_SUB_PRIORITY     0U
 /* TIM5 作为 1 MHz 自由运行计数器，为每转一次的 Z 相边沿打时间戳。 */
 #define VENDOR_TIM5_INPUT_CLOCK_HZ         72000000U
@@ -50,11 +51,17 @@
 #define VENDOR_TIM5_PRESCALER              (VENDOR_TIM5_INPUT_CLOCK_HZ / VENDOR_TIM5_TICK_HZ)
 #define VENDOR_Z_MAX_VALID_RPM             12000U    /* 转速上限，超过按无效处理 */
 #define VENDOR_Z_MIN_PERIOD_TICKS          ((60U * VENDOR_TIM5_TICK_HZ) / VENDOR_Z_MAX_VALID_RPM) /* 12000 rpm 对应的最小周期 */
+/* [NEW] ADC 从 ADON=0 重新使能后的稳定时间（F4 手册 tSTAB 约 3 us）。 */
+#define VENDOR_ADC_STAB_TIME_US            3U
+/* [NEW] 背压暂停后等待 Z 沿对齐恢复的超时；无 Z 脉冲（停转/传感器故障）时兜底恢复。 */
+#define VENDOR_Z_RESUME_TIMEOUT_US         500000U
 
 static vendor_stm32_encoder_adc_sample_handler_t vendor_adc_sample_handler;
 static void *vendor_adc_sample_context;
 static uint16_t vendor_adc_trigger_counts = VENDOR_ADC_DEFAULT_TRIGGER_COUNTS;
 static uint16_t vendor_adc_speed_update_ms = VENDOR_ADC_DEFAULT_SPEED_MS;
+/* [NEW] 每转完整 4000 点的期望值，仅用于 Z 相每转样本数/缺口统计。 */
+static uint32_t vendor_adc_counts_per_rev = VENDOR_ADC_DEFAULT_COUNTS_PER_REV;
 static uint16_t vendor_adc_dma_buffer[VENDOR_ADC_DMA_BUFFER_SIZE];
 static uint8_t vendor_adc_packed_samples[VENDOR_ADC_DMA_HALF_SIZE];
 static volatile uint8_t vendor_adc_acquisition_active;
@@ -82,6 +89,32 @@ static volatile uint8_t vendor_adc_debug_min;
 static volatile uint8_t vendor_adc_debug_max;
 static volatile uint8_t vendor_adc_debug_last;
 static volatile uint8_t vendor_adc_debug_sample_seen;
+/*
+ * [NEW] Z 相对齐与缺口统计：
+ *   z_count_valid/z_last_total  以 Z 沿为基准记录累计 TIM2_TRGO 触发数（相邻 Z 沿之差 = 该转样本数）；
+ *   debug_rev_samples           最近一个有效 Z 周期的样本数（正常应为每转点数，如 4000）；
+ *   debug_bad_rev_count         样本数 != 每转点数的转数（暂停、漏触发、多触发都会累计）；
+ *   debug_gap_samples           累计少于预期（丢失）的样本数；
+ *   debug_extra_samples         累计多于预期（多触发）的样本数。
+ */
+static volatile uint32_t vendor_adc_z_last_total;
+static uint32_t vendor_adc_z_last_completed;
+static volatile uint32_t vendor_adc_first_z_sample;
+static volatile uint32_t vendor_adc_valid_z_count;
+static volatile uint8_t vendor_adc_z_count_valid;
+static volatile uint32_t vendor_adc_debug_rev_samples;
+static volatile uint32_t vendor_adc_debug_bad_rev_count;
+static volatile uint32_t vendor_adc_debug_gap_samples;
+static volatile uint32_t vendor_adc_debug_extra_samples;
+static vendor_adc_rev_log_t vendor_adc_rev_log;
+
+const vendor_adc_rev_log_t *vendor_adc_stopped_rev_log(void)
+{
+    return &vendor_adc_rev_log;
+}
+/* [NEW] 背压暂停后等待下一个有效 Z 沿再恢复 ADC，实现 Z 对齐恢复。 */
+static volatile uint8_t vendor_adc_z_resume_pending;
+static volatile uint32_t vendor_adc_z_pause_tick;
 
 /**
  * @brief 清零所有调试计数器。
@@ -103,6 +136,24 @@ static void vendor_adc_reset_debug_counters(void)
     vendor_adc_debug_max = 0U;
     vendor_adc_debug_last = 0U;
     vendor_adc_debug_sample_seen = 0U;
+    /* [NEW] 每转计数/缺口统计随采集一起复位。 */
+    vendor_adc_z_last_total = 0U;
+    vendor_adc_first_z_sample = 0U;
+    vendor_adc_valid_z_count = 0U;
+    vendor_adc_z_count_valid = 0U;
+    vendor_adc_debug_rev_samples = 0U;
+    vendor_adc_debug_bad_rev_count = 0U;
+    vendor_adc_debug_gap_samples = 0U;
+    vendor_adc_debug_extra_samples = 0U;
+    vendor_adc_z_last_completed = 0U;
+    vendor_adc_rev_log.trigger_total = 0U;
+    vendor_adc_rev_log.trigger_mismatch = 0U;
+    vendor_adc_rev_log.in_flight = 0U;
+    vendor_adc_rev_log.dma_bad_rev = 0U;
+    vendor_adc_rev_log.count = 0U;
+    vendor_adc_rev_log.peak = 0U;
+    vendor_adc_rev_log.z_preemptions = 0U;
+    vendor_adc_rev_log.dma_late = 0U;
 }
 
 /**
@@ -121,10 +172,52 @@ static uint16_t vendor_adc_normalize_trigger_counts(uint16_t trigger_counts)
 }
 
 /**
+ * [NEW] 触发分频数 -> TIM2 CH1 输入捕获预分频（每 N 个 B 相边沿捕获/触发一次）。
+ *
+ * @param trigger_counts 1/2/4/8，其它值按 1（每个边沿触发）处理。
+ * @return TIM_ICPSC_DIVx 预分频值。
+ */
+static uint16_t vendor_adc_tim_ic_prescaler(uint16_t trigger_counts)
+{
+    switch (trigger_counts) {
+    case 2U:
+        return TIM_ICPSC_DIV2;
+    case 4U:
+        return TIM_ICPSC_DIV4;
+    case 8U:
+        return TIM_ICPSC_DIV8;
+    default:
+        return TIM_ICPSC_DIV1;
+    }
+}
+
+/**
+ * [NEW] 每转采样点数 -> 触发分频（编码器 B 相每转 4000 个边沿）。
+ *
+ * @param points_per_rev 每转采样点数（4000/2000/1000/500）。
+ * @return 分频数 1/2/4/8；不支持的点数返回 0。
+ */
+static uint16_t vendor_adc_trigger_divider(uint16_t points_per_rev)
+{
+    switch (points_per_rev) {
+    case VENDOR_ADC_DEFAULT_COUNTS_PER_REV: /* 4000 */
+        return 1U;
+    case 2000U:
+        return 2U;
+    case 1000U:
+        return 4U;
+    case 500U:
+        return 8U;
+    default:
+        return 0U;
+    }
+}
+
+/**
  * @brief 归一化转速统计周期参数。
  *
  * @param speed_update_ms 上层配置的统计周期，单位 ms；传 0 时使用默认值。
- * @return 实际用于 TIM3 的统计周期，单位 ms。
+ * @return 实际用于转速上报的统计周期，单位 ms。
  */
 static uint16_t vendor_adc_normalize_speed_ms(uint16_t speed_update_ms)
 {
@@ -191,6 +284,11 @@ static void vendor_adc_emit_dma_samples(uint32_t source_offset, uint32_t sample_
             vendor_adc_debug_max = vendor_adc_packed_samples[i];
         }
     }
+    /* 取样过程中若下一边界已到，不能排除 DMA 正在覆盖本半区。 */
+    if (((DMA2_Stream0->CR & DMA_SxCR_EN) != 0U) &&
+        ((DMA2->LISR & (DMA_LISR_HTIF0 | DMA_LISR_TCIF0)) != 0U)) {
+        vendor_adc_rev_log.dma_late++;
+    }
     vendor_adc_debug_sample_seen = 1U;
     vendor_adc_debug_samples_emitted += sample_count;
 
@@ -256,6 +354,105 @@ static void vendor_adc_emit_until(uint32_t write_position)
 }
 
 /**
+ * [NEW] 用 TIM5（1 MHz 自由运行）忙等指定微秒数。
+ *
+ * 仅用于 ADC 重新使能后的 tSTAB（约 3 us），等待时间极短；
+ * 使用无符号差值可跨 32 位溢出点。调用前 TIM5 必须已运行。
+ *
+ * @param us 等待微秒数。
+ */
+static void vendor_adc_delay_us(uint32_t us)
+{
+    uint32_t start = TIM_GetCounter(TIM5);
+
+    while ((uint32_t)(TIM_GetCounter(TIM5) - start) < us) {
+    }
+}
+
+/**
+ * @brief 在 Z 中断入口抓取 DMA 进度，避免先计算转速造成可变延迟。
+ * Z 可打断 DMA，包括计数已更新但中断标志未清的瞬间，不能再用 TC 补圈。
+ * 以已登记的 512 点边界为锚，按 1024 点环形位置计算增量。NDTR=0 与
+ * 自动重装后的 1024 对应同一位置。若两半均积压则另报溢出，不放行。
+ */
+static uint32_t vendor_adc_completed_sample_total(void)
+{
+    uint32_t position = VENDOR_ADC_DMA_BUFFER_SIZE - DMA2_Stream0->NDTR;
+    uint32_t base = (vendor_adc_debug_dma_half_irq_count +
+                     vendor_adc_debug_dma_full_irq_count) * VENDOR_ADC_DMA_HALF_SIZE;
+
+    return base + ((position - base) & (VENDOR_ADC_DMA_BUFFER_SIZE - 1U));
+}
+
+/* TIM3 为 16 位，每个有效 Z 沿扩展一次。正常间隔最多 4000 点。
+ * 长时间缺 Z 导致计数不可信时，与独立 DMA 总数不符会锁存错误。 */
+static uint32_t vendor_adc_trigger_total(void)
+{
+    uint32_t cnt = TIM3->CNT;
+    uint32_t last = vendor_adc_z_last_total;
+    return last + (uint16_t)(cnt - last);
+}
+
+/** @brief 每对有效 Z 沿应相隔一圈，保留原始偏差，不能用正负抵消掩盖漏点。 */
+static void vendor_adc_update_rev_count(uint32_t total, uint32_t completed)
+{
+    uint32_t delta;
+    uint32_t target = vendor_adc_counts_per_rev;
+    uint32_t expected;
+    uint32_t elapsed;
+    uint32_t offset;
+
+    if ((vendor_adc_acquisition_active == 0U) || ((TIM2->CR1 & TIM_CR1_CEN) == 0U) ||
+        ((TIM2->CCER & TIM_CCER_CC1E) == 0U)) {
+        return;
+    }
+    /* Z 落在转换或搬运期间时，触发数可领先 DMA 一点。圈长仍严格检查。 */
+    if ((total - completed) == 1U) {
+        vendor_adc_rev_log.in_flight++;
+    } else if (total != completed) {
+        vendor_adc_rev_log.trigger_mismatch++;
+    }
+    if ((vendor_adc_z_count_valid != 0U) &&
+        ((completed - vendor_adc_z_last_completed) != target)) {
+        vendor_adc_rev_log.dma_bad_rev++;
+    }
+    vendor_adc_z_last_completed = completed;
+    vendor_adc_valid_z_count++;
+    if (vendor_adc_z_count_valid == 0U) {
+        vendor_adc_first_z_sample = total;
+        vendor_adc_z_last_total = total;
+        vendor_adc_z_count_valid = 1U;
+        return;
+    }
+
+    delta = total - vendor_adc_z_last_total;
+    vendor_adc_z_last_total = total;
+    vendor_adc_debug_rev_samples = delta;
+
+    if (delta != target) {
+        uint32_t index = vendor_adc_valid_z_count - 1U;
+        vendor_adc_debug_bad_rev_count++;
+        if (target > delta) {
+            vendor_adc_debug_gap_samples += target - delta;
+        } else {
+            vendor_adc_debug_extra_samples += delta - target;
+        }
+
+        expected = index * target;
+        elapsed = total - vendor_adc_first_z_sample;
+        offset = (elapsed >= expected) ? elapsed - expected : expected - elapsed;
+        if (offset > vendor_adc_rev_log.peak) {
+            vendor_adc_rev_log.peak = offset;
+        }
+        if (vendor_adc_rev_log.count < VENDOR_ADC_REV_LOG_SIZE) {
+            vendor_adc_rev_event_t *event = &vendor_adc_rev_log.events[vendor_adc_rev_log.count++];
+            event->index = index;
+            event->samples = delta;
+        }
+    }
+}
+
+/**
  * @brief 配置 GPIOA0/A1 为 TIM2 编码器输入，GPIOA2 为 ADC 模拟输入。
  */
 static void vendor_adc_config_gpio(void)
@@ -311,15 +508,14 @@ static void vendor_adc_config_gpio(void)
  * @param trigger_counts 编码器累计多少个计数产生一次更新事件/TRGO。
  *
  * Channel 1 directly captures TI1/PA5.  TIM2 compare-pulse TRGO emits a pulse
- * whenever CC1IF is set, including an input-capture event.  The
- * trigger_counts argument is kept for interface compatibility; this board
- * uses one capture per rising edge.
+ * whenever CC1IF is set, including an input-capture event.
+ * [NEW] trigger_counts 现在生效：1=每个上升沿、2=每 2 个上升沿（2000 点/转）、
+ * 4/8 分别对应 1000/500 点/转，通过 TIM2 CH1 输入捕获预分频实现。
  */
 static void vendor_adc_config_tim2_single_edge(uint16_t trigger_counts)
 {
     TIM_TimeBaseInitTypeDef time_base;
     TIM_ICInitTypeDef input_capture;
-    (void)trigger_counts;
 
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);
 
@@ -343,15 +539,22 @@ static void vendor_adc_config_tim2_single_edge(uint16_t trigger_counts)
     input_capture.TIM_Channel = TIM_Channel_1;
     input_capture.TIM_ICPolarity = TIM_ICPolarity_Rising;
     input_capture.TIM_ICSelection = TIM_ICSelection_DirectTI;
-    input_capture.TIM_ICPrescaler = TIM_ICPSC_DIV1;
+    input_capture.TIM_ICPrescaler = vendor_adc_tim_ic_prescaler(trigger_counts);
     input_capture.TIM_ICFilter = 0U;
     TIM_ICInit(TIM2, &input_capture);
+    TIM_CCxCmd(TIM2, TIM_Channel_1, TIM_CCx_Disable);
     TIM_SelectOutputTrigger(TIM2, TIM_TRGOSource_OC1);
 
     TIM_ClearFlag(TIM2, TIM_FLAG_CC1 | TIM_FLAG_CC1OF | TIM_FLAG_Update);
     TIM_ITConfig(TIM2, TIM_IT_CC1 | TIM_IT_Update, DISABLE);
     NVIC_DisableIRQ(TIM2_IRQn);
     TIM_SetCounter(TIM2, 0U);
+
+    /* RM0090 表 99：TIM3 ITR1 = TIM2_TRGO。与 ADC 共用分频后的硬件脉冲。
+     * 复位后 PSC=0、ARR=0xffff，不启用中断、DMA 或新引脚。 */
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE);
+    TIM_DeInit(TIM3);
+    TIM_ITRxExternalClockConfig(TIM3, TIM_TS_ITR1);
 }
 
 /**
@@ -400,10 +603,9 @@ static void vendor_adc_config_z_irq(const vendor_stm32_encoder_adc_config_t *con
     EXTI_Init(&exti);
 
     nvic.NVIC_IRQChannel = EXTI15_10_IRQn;
-    nvic.NVIC_IRQChannelPreemptionPriority =
-        (uint8_t)(config->irq_preempt_priority + 1U);
-    nvic.NVIC_IRQChannelSubPriority =
-        (uint8_t)(config->irq_sub_priority + 1U);
+    /* Z 可以抢占 DMA 的 512 点搬运，优先读取采样位置。 */
+    nvic.NVIC_IRQChannelPreemptionPriority = config->irq_preempt_priority;
+    nvic.NVIC_IRQChannelSubPriority = config->irq_sub_priority;
     nvic.NVIC_IRQChannelCmd = ENABLE;
     NVIC_Init(&nvic);
 }
@@ -438,11 +640,8 @@ static void vendor_adc_config_dma(void)
     DMA_InitTypeDef dma;
 
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_DMA2, ENABLE);
-    /*
-     * USB 同样使用 PriorityGroup_1。必须先配置分组、再写 DMA 优先级，
-     * 这样抢占优先级 0 才会按预期编码。
-     */
-    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_1);
+    /* 全工程统一分组，Z、ADC DMA、通信分别使用抢占级 0、1、2。 */
+    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
 
     DMA_Cmd(DMA2_Stream0, DISABLE);
     vendor_adc_wait_dma_disabled();
@@ -524,6 +723,11 @@ vendor_stm32_encoder_adc_status_t vendor_stm32_encoder_adc_init(const vendor_stm
 
     vendor_adc_trigger_counts = vendor_adc_normalize_trigger_counts(config->trigger_counts_per_sample);
     speed_update_ms = vendor_adc_normalize_speed_ms(config->speed_update_ms);
+    vendor_adc_counts_per_rev = (config->encoder_counts_per_rev != 0U) ?
+                                (uint32_t)config->encoder_counts_per_rev :
+                                VENDOR_ADC_DEFAULT_COUNTS_PER_REV;
+    vendor_adc_z_resume_pending = 0U;
+    vendor_adc_z_pause_tick = 0U;
     vendor_adc_acquisition_active = 0U;
     vendor_adc_dma_emit_position = 0U;
     vendor_adc_speed_update_ms = speed_update_ms;
@@ -549,12 +753,14 @@ vendor_stm32_encoder_adc_status_t vendor_stm32_encoder_adc_init(const vendor_stm
 /**
  * @brief 启动编码器触发 ADC 采样和转速统计。
  *
- * 启动顺序为 DMA -> ADC -> TIM5 -> TIM2：保证在第一个 PA5 采样边沿到来之前，
+ * 启动顺序为 DMA -> TIM5 -> ADC -> TIM3 -> TIM2 -> CC1：保证在第一个 PA5 采样边沿到来之前，
  * 存储通道、ADC 转换和 Z 相时间戳都已经就绪。
  */
 void vendor_stm32_encoder_adc_start(void)
 {
+    TIM_CCxCmd(TIM2, TIM_Channel_1, TIM_CCx_Disable);
     TIM_Cmd(TIM2, DISABLE);
+    TIM_Cmd(TIM3, DISABLE);
     TIM_Cmd(TIM5, DISABLE);
     ADC_Cmd(ADC1, DISABLE);
     DMA_Cmd(DMA2_Stream0, DISABLE);
@@ -566,10 +772,12 @@ void vendor_stm32_encoder_adc_start(void)
     vendor_adc_z_last_report_tick = 0U;
     vendor_adc_z_reference_valid = 0U;
     vendor_adc_dma_emit_position = 0U;
+    vendor_adc_z_resume_pending = 0U;
     vendor_adc_acquisition_active = 1U;
     vendor_adc_reset_debug_counters();
 
     TIM_SetCounter(TIM2, 0U);
+    TIM_SetCounter(TIM3, 0U);
     TIM_SetCounter(TIM5, 0U);
     TIM_ClearFlag(TIM2, TIM_FLAG_CC1 | TIM_FLAG_CC1OF | TIM_FLAG_Update);
     EXTI_ClearITPendingBit(EXTI_Line12);
@@ -588,9 +796,13 @@ void vendor_stm32_encoder_adc_start(void)
     vendor_adc_config_dma_irq();
     NVIC_EnableIRQ(DMA2_Stream0_IRQn);
     DMA_Cmd(DMA2_Stream0, ENABLE);
-    ADC_Cmd(ADC1, ENABLE);
     TIM_Cmd(TIM5, ENABLE);
+    ADC_Cmd(ADC1, ENABLE);
+    /* [NEW] ADC 上电稳定（tSTAB 约 3 us）后再允许 TIM2 触发首次转换。 */
+    vendor_adc_delay_us(VENDOR_ADC_STAB_TIME_US);
+    TIM_Cmd(TIM3, ENABLE);
     TIM_Cmd(TIM2, ENABLE);
+    TIM_CCxCmd(TIM2, TIM_Channel_1, TIM_CCx_Enable);
 }
 
 /**
@@ -602,9 +814,16 @@ void vendor_stm32_encoder_adc_start(void)
 void vendor_stm32_encoder_adc_stop(void)
 {
     uint32_t write_position;
-    uint8_t dma_boundary_pending;
+    uint32_t pending;
 
+    vendor_adc_z_resume_pending = 0U;
+    TIM_CCxCmd(TIM2, TIM_Channel_1, TIM_CCx_Disable);
     TIM_Cmd(TIM2, DISABLE);
+    if (vendor_adc_acquisition_active != 0U) {
+        /* 先关触发，留出末次转换和 DMA 搬运时间，再冻结计数。 */
+        vendor_adc_delay_us(3U);
+        TIM_Cmd(TIM3, DISABLE);
+    }
     /*
      * [NEW] TIM5 保持运行：采集停止后仍然需要给 Z 相边沿打时间戳，
      * 这样空闲（只旋转、不采集）时 USART1 也能输出实际 rpm。
@@ -622,13 +841,15 @@ void vendor_stm32_encoder_adc_stop(void)
      * 会在下面根据 NDTR 和保存的上送游标补发。
      */
     NVIC_DisableIRQ(DMA2_Stream0_IRQn);
+    /* 软件关流也可置 TCIF，必须在关流前保存真实边界，关流后只取稳定 NDTR。 */
+    pending = DMA2->LISR & (DMA_LISR_HTIF0 | DMA_LISR_TCIF0);
     DMA_Cmd(DMA2_Stream0, DISABLE);
     vendor_adc_wait_dma_disabled();
 
     if (vendor_adc_acquisition_active != 0U) {
-        dma_boundary_pending =
-            ((DMA_GetITStatus(DMA2_Stream0, DMA_IT_HTIF0) != RESET) ||
-             (DMA_GetITStatus(DMA2_Stream0, DMA_IT_TCIF0) != RESET)) ? 1U : 0U;
+        if (pending == (DMA_LISR_HTIF0 | DMA_LISR_TCIF0)) {
+            vendor_adc_rev_log.dma_late++;
+        }
 
         write_position =
             VENDOR_ADC_DMA_BUFFER_SIZE - DMA_GetCurrDataCounter(DMA2_Stream0);
@@ -638,15 +859,19 @@ void vendor_stm32_encoder_adc_stop(void)
 
         /*
          * 两个位置相等通常表示尾部为空。
-         * 但如果还挂着边界标志，说明 DMA 在上报中断之前已经完整跑完
+         * 但如果关流前已有两个边界标志，说明 DMA 在上报中断之前已经完整跑完
          * 一整圈 1024 个采样，需要整圈补发。
          */
         if ((write_position == vendor_adc_dma_emit_position) &&
-            (dma_boundary_pending != 0U)) {
+            (pending == (DMA_LISR_HTIF0 | DMA_LISR_TCIF0))) {
             vendor_adc_emit_dma_range(vendor_adc_dma_emit_position,
                                       VENDOR_ADC_DMA_BUFFER_SIZE);
         } else {
             vendor_adc_emit_until(write_position);
+        }
+        vendor_adc_rev_log.trigger_total = vendor_adc_trigger_total();
+        if (vendor_adc_rev_log.trigger_total != vendor_adc_debug_samples_emitted) {
+            vendor_adc_rev_log.trigger_mismatch++;
         }
     }
 
@@ -658,23 +883,77 @@ void vendor_stm32_encoder_adc_stop(void)
 /**
  * @brief 暂停新的 ADC 采样，但保持转速计数连续。
  *
- * 只关闭 ADC，TIM2/TIM5 继续运行，避免 USB 背压期间丢失转速计数。
+ * 关闭 CC1 采样入口和 ADC，TIM2/TIM5 继续运行，避免 USB 背压期间丢失转速计数。
+ * [NEW] 置 resume_pending 并记下 TIM5 时间戳：恢复时先等下一个有效 Z 沿
+ * （Z 对齐），若 500 ms 内无 Z 脉冲（停转/传感器故障）则兜底恢复。
  */
 void vendor_stm32_encoder_adc_pause(void)
 {
+    TIM_CCxCmd(TIM2, TIM_Channel_1, TIM_CCx_Disable);
+    vendor_adc_delay_us(3U);
     ADC_Cmd(ADC1, DISABLE);
+    vendor_adc_z_resume_pending = 1U;
+    vendor_adc_z_pause_tick = TIM_GetCounter(TIM5);
 }
 
 /**
- * @brief 恢复 pause 后的 ADC 采样。
+ * [NEW] 恢复 pause 后的 ADC 采样（Z 对齐 + tSTAB）。
  *
- * 恢复前清除 ADC 残留标志，TIM2/TIM5 的转速计数不中断。
+ * 暂停后默认等待下一个有效 Z 相沿（由 Z 中断清 resume_pending）再恢复，
+ * 使背压停顿后的数据段尽量从整转边界开始；超过 VENDOR_Z_RESUME_TIMEOUT_US
+ * 仍没有 Z 沿则强制恢复，避免停转时永久卡在暂停态。
+ * 恢复时先清残留标志、使能 ADC、等待约 3 us tSTAB，再重新打开 TIM2 触发，
+ * 避免稳定期内触发产生异常首样。
+ *
+ * @return VENDOR_STM32_ENCODER_ADC_BUSY 表示仍在等 Z 沿；OK 表示已恢复。
  */
-void vendor_stm32_encoder_adc_resume(void)
+vendor_stm32_encoder_adc_status_t vendor_stm32_encoder_adc_resume(void)
 {
+    if (vendor_adc_z_resume_pending != 0U) {
+        if ((uint32_t)(TIM_GetCounter(TIM5) - vendor_adc_z_pause_tick) <
+            VENDOR_Z_RESUME_TIMEOUT_US) {
+            return VENDOR_STM32_ENCODER_ADC_BUSY;
+        }
+        vendor_adc_z_resume_pending = 0U;
+    }
+
+    TIM_Cmd(TIM2, DISABLE);
     ADC_ClearITPendingBit(ADC1, ADC_IT_EOC);
     ADC_ClearITPendingBit(ADC1, ADC_IT_OVR);
     ADC_Cmd(ADC1, ENABLE);
+    vendor_adc_delay_us(VENDOR_ADC_STAB_TIME_US);
+    /* 清掉 TIM2 挂起的捕获标志，避免重新使能瞬间产生多余的 TRGO 脉冲。 */
+    TIM_ClearFlag(TIM2, TIM_FLAG_CC1 | TIM_FLAG_CC1OF);
+    TIM_Cmd(TIM2, ENABLE);
+    TIM_CCxCmd(TIM2, TIM_Channel_1, TIM_CCx_Enable);
+    return VENDOR_STM32_ENCODER_ADC_OK;
+}
+
+/**
+ * [NEW] 设置每转采样点数：改 TIM2 CH1 输入捕获预分频 + 每转期望样本数。
+ *
+ * 只允许在未采集状态（TIM2 停止）调用；TIM_ICPSC_DIV2 时每 2 个 B 相上升沿
+ * 产生一次 CC1IF/TRGO，ADC 触发由 4000 次/转变为 2000 次/转。
+ *
+ * @param points_per_rev 每转采样点数（4000/2000/1000/500）。
+ * @return OK 表示已应用；BUSY 表示正在采集；INVALID_PARAM 表示不支持的数值。
+ */
+vendor_stm32_encoder_adc_status_t vendor_stm32_encoder_adc_set_points_per_rev(uint16_t points_per_rev)
+{
+    uint16_t divider = vendor_adc_trigger_divider(points_per_rev);
+
+    if (divider == 0U) {
+        return VENDOR_STM32_ENCODER_ADC_INVALID_PARAM;
+    }
+    if ((vendor_adc_acquisition_active != 0U) ||
+        ((TIM2->CR1 & TIM_CR1_CEN) != 0U)) {
+        return VENDOR_STM32_ENCODER_ADC_BUSY;
+    }
+
+    vendor_adc_trigger_counts = divider;
+    vendor_adc_counts_per_rev = (uint32_t)points_per_rev;
+    TIM_SetIC1Prescaler(TIM2, vendor_adc_tim_ic_prescaler(divider));
+    return VENDOR_STM32_ENCODER_ADC_OK;
 }
 
 /**
@@ -753,7 +1032,7 @@ vendor_stm32_encoder_adc_status_t vendor_stm32_encoder_adc_get_speed_update(vend
 /**
  * @brief 拷贝一份当前采集诊断快照，供 USART 调试遥测使用。
  *
- * 快照在关中断区间内一次性复制，避免前台读到“半更新”的中断统计。
+ * 复制期间若发生 Z 或 DMA 边界中断则重读，避免主循环频繁屏蔽 Z。
  * 只允许在主循环上下文调用，不要在中断里调用。
  *
  * @param debug 输出参数，保存时间戳、中断计数、ADC 极值、硬件状态等。
@@ -766,52 +1045,57 @@ void vendor_stm32_encoder_adc_get_debug(vendor_stm32_encoder_adc_debug_t *debug)
         return;
     }
 
-    /* 该接口只在主循环调用，调用时中断处于开启状态。 */
-    INTX_DISABLE();
-
-    now = TIM_GetCounter(TIM5);
-    /*
-     * [NEW] 停转超时归零：超过 speed_update_ms（默认 500 ms）没有新的
-     * Z 相边沿，就把转速当作 0。该判断放在关中断区间内，避免与 Z 相
-     * 中断更新 last_tick 竞争；空闲和采集状态都生效。
-     *
-     * 注意：如果以后把探针转速降到 120 rpm 以下（一转超过 500 ms），
-     * 需要同步增大 VENDOR_ADC_DEFAULT_SPEED_MS，否则会被误判为停转。
-     */
+    /* 仅疑似停转时进入短临界区，重读时间以排除刚到的 Z 沿。 */
+    now = TIM5->CNT;
     if ((vendor_adc_z_reference_valid != 0U) &&
         (vendor_adc_latest_rpm != 0U) &&
         (vendor_adc_speed_timeout_ticks != 0U) &&
         ((uint32_t)(now - vendor_adc_z_last_tick) > vendor_adc_speed_timeout_ticks)) {
-        vendor_adc_latest_rpm = 0U;
-        vendor_adc_z_reference_valid = 0U;
+        INTX_DISABLE();
+        now = TIM5->CNT;
+        if ((uint32_t)(now - vendor_adc_z_last_tick) > vendor_adc_speed_timeout_ticks) {
+            vendor_adc_latest_rpm = 0U;
+            vendor_adc_z_reference_valid = 0U;
+        }
+        INTX_ENABLE();
     }
-    debug->timestamp_us = now;
-    debug->rpm = vendor_adc_latest_rpm;
-    debug->dma_half_irq_count = vendor_adc_debug_dma_half_irq_count;
-    debug->dma_full_irq_count = vendor_adc_debug_dma_full_irq_count;
-    debug->samples_emitted = vendor_adc_debug_samples_emitted;
-    debug->z_irq_count = vendor_adc_debug_z_irq_count;
-    debug->last_z_period_us = vendor_adc_debug_last_z_period_us;
-    debug->dma_transfer_error_count = vendor_adc_debug_dma_transfer_error_count;
-    debug->dma_direct_error_count = vendor_adc_debug_dma_direct_error_count;
-    debug->dma_fifo_error_count = vendor_adc_debug_dma_fifo_error_count;
-    debug->dma_remaining = (uint16_t)DMA_GetCurrDataCounter(DMA2_Stream0);
-    debug->tim2_capture1 = TIM2->CCR1;
-    debug->tim2_capture_seen = ((TIM2->SR & TIM_SR_CC1IF) != 0U) ? 1U : 0U;
-    debug->tim2_capture_overflow = ((TIM2->SR & TIM_SR_CC1OF) != 0U) ? 1U : 0U;
-    debug->adc_min = vendor_adc_debug_min;
-    debug->adc_max = vendor_adc_debug_max;
-    debug->adc_last = vendor_adc_debug_last;
-    debug->adc_sample_seen = vendor_adc_debug_sample_seen;
-    debug->adc_overrun = ((ADC1->SR & ADC_SR_OVR) != 0U) ? 1U : 0U;
-    debug->acquisition_active = vendor_adc_acquisition_active;
-    debug->adc_enabled = ((ADC1->CR2 & ADC_CR2_ADON) != 0U) ? 1U : 0U;
-    debug->dma_enabled = ((DMA2_Stream0->CR & DMA_SxCR_EN) != 0U) ? 1U : 0U;
-    debug->tim2_enabled = ((TIM2->CR1 & TIM_CR1_CEN) != 0U) ? 1U : 0U;
-    debug->phase_b_level =
-        (GPIO_ReadInputDataBit(GPIOA, VENDOR_ADC_PHASE_B_PIN) != Bit_RESET) ? 1U : 0U;
-
-    INTX_ENABLE();
+    do {
+        debug->z_irq_count = vendor_adc_debug_z_irq_count;
+        debug->dma_half_irq_count = vendor_adc_debug_dma_half_irq_count;
+        debug->dma_full_irq_count = vendor_adc_debug_dma_full_irq_count;
+        debug->timestamp_us = TIM5->CNT;
+        debug->rpm = vendor_adc_latest_rpm;
+        debug->samples_emitted = vendor_adc_debug_samples_emitted;
+        debug->last_z_period_us = vendor_adc_debug_last_z_period_us;
+        debug->dma_transfer_error_count = vendor_adc_debug_dma_transfer_error_count;
+        debug->dma_direct_error_count = vendor_adc_debug_dma_direct_error_count;
+        debug->dma_fifo_error_count = vendor_adc_debug_dma_fifo_error_count;
+        debug->dma_remaining = (uint16_t)DMA_GetCurrDataCounter(DMA2_Stream0);
+        debug->tim2_capture1 = TIM2->CCR1;
+        debug->tim2_capture_seen = ((TIM2->SR & TIM_SR_CC1IF) != 0U) ? 1U : 0U;
+        debug->tim2_capture_overflow = ((TIM2->SR & TIM_SR_CC1OF) != 0U) ? 1U : 0U;
+        debug->adc_min = vendor_adc_debug_min;
+        debug->adc_max = vendor_adc_debug_max;
+        debug->adc_last = vendor_adc_debug_last;
+        debug->adc_sample_seen = vendor_adc_debug_sample_seen;
+        debug->adc_overrun = ((ADC1->SR & ADC_SR_OVR) != 0U) ? 1U : 0U;
+        debug->acquisition_active = vendor_adc_acquisition_active;
+        debug->adc_enabled = ((ADC1->CR2 & ADC_CR2_ADON) != 0U) ? 1U : 0U;
+        debug->dma_enabled = ((DMA2_Stream0->CR & DMA_SxCR_EN) != 0U) ? 1U : 0U;
+        debug->tim2_enabled = ((TIM2->CR1 & TIM_CR1_CEN) != 0U) ? 1U : 0U;
+        debug->phase_b_level =
+            (GPIO_ReadInputDataBit(GPIOA, VENDOR_ADC_PHASE_B_PIN) != Bit_RESET) ? 1U : 0U;
+        /* [NEW] Z 相每转样本数 / 坏圈 / 缺口 / 多触发统计快照。 */
+        debug->rev_samples = vendor_adc_debug_rev_samples;
+        debug->bad_rev_count = vendor_adc_debug_bad_rev_count;
+        debug->gap_samples = vendor_adc_debug_gap_samples;
+        debug->extra_samples = vendor_adc_debug_extra_samples;
+        debug->valid_z_count = vendor_adc_valid_z_count;
+        debug->first_z_sample = vendor_adc_first_z_sample;
+        debug->last_z_sample = vendor_adc_z_last_total;
+    } while ((debug->z_irq_count != vendor_adc_debug_z_irq_count) ||
+             (debug->dma_half_irq_count != vendor_adc_debug_dma_half_irq_count) ||
+             (debug->dma_full_irq_count != vendor_adc_debug_dma_full_irq_count));
 }
 
 /**
@@ -838,10 +1122,9 @@ void vendor_stm32_encoder_adc_adc_irq_handler(void)
  */
 void vendor_stm32_encoder_adc_dma_irq_handler(void)
 {
-    uint8_t half_pending =
-        (DMA_GetITStatus(DMA2_Stream0, DMA_IT_HTIF0) != RESET) ? 1U : 0U;
-    uint8_t complete_pending =
-        (DMA_GetITStatus(DMA2_Stream0, DMA_IT_TCIF0) != RESET) ? 1U : 0U;
+    uint32_t pending = DMA2->LISR;
+    uint32_t half_pending = pending & DMA_LISR_HTIF0;
+    uint32_t complete_pending = pending & DMA_LISR_TCIF0;
 
     if (half_pending != 0U) {
         vendor_adc_debug_dma_half_irq_count++;
@@ -852,10 +1135,10 @@ void vendor_stm32_encoder_adc_dma_irq_handler(void)
         DMA_ClearITPendingBit(DMA2_Stream0, DMA_IT_TCIF0);
     }
 
-    /*
-     * 如果 USB 中断让本中断等待过久，半满/满两个标志可能同时置位。
-     * 此时按环形缓冲区的顺序依次提交；保存的游标可以判断下一个边界是谁。
-     */
+    /* 半满和满标志积压时，最早的样本可能已被覆盖。保留诊断数据并拒绝放行。 */
+    if ((half_pending != 0U) && (complete_pending != 0U)) {
+        vendor_adc_rev_log.dma_late++;
+    }
     if (vendor_adc_dma_emit_position < VENDOR_ADC_DMA_HALF_SIZE) {
         if (half_pending != 0U) {
             vendor_adc_emit_until(VENDOR_ADC_DMA_HALF_SIZE);
@@ -915,24 +1198,33 @@ void vendor_stm32_encoder_adc_z_irq_handler(void)
 {
     uint32_t now;
     uint32_t period_ticks;
+    uint32_t total;
+    uint32_t completed;
 
-    if (EXTI_GetITStatus(EXTI_Line12) == RESET) {
+    if ((EXTI->PR & EXTI_Line12) == 0U) {
         return;
     }
 
-    EXTI_ClearITPendingBit(EXTI_Line12);
+    total = vendor_adc_trigger_total();
+    completed = vendor_adc_completed_sample_total();
+    now = TIM5->CNT;
+    EXTI->PR = EXTI_Line12;
 
     /*
      * [NEW] 空闲时也测速：上位机需要在“只旋转、不采集”时显示 rpm。
      * 采集相关的计数器会在 start() 中统一清零，空闲边沿不会污染采集统计。
      */
     vendor_adc_debug_z_irq_count++;
+    if ((vendor_adc_acquisition_active != 0U) && (NVIC_GetActive(DMA2_Stream0_IRQn) != 0U)) {
+        vendor_adc_rev_log.z_preemptions++;
+    }
 
-    now = TIM_GetCounter(TIM5);
     if (vendor_adc_z_reference_valid == 0U) {
         vendor_adc_z_last_tick = now;
         vendor_adc_z_last_report_tick = now;
         vendor_adc_z_reference_valid = 1U;
+        /* 采集期第一个有效 Z 沿建立硬件触发计数基准。 */
+        vendor_adc_update_rev_count(total, completed);
         return;
     }
 
@@ -944,6 +1236,12 @@ void vendor_stm32_encoder_adc_z_irq_handler(void)
     vendor_adc_z_last_tick = now;
     vendor_adc_debug_last_z_period_us = period_ticks;
     vendor_adc_latest_rpm = (60U * VENDOR_TIM5_TICK_HZ) / period_ticks;
+
+    /* [NEW] 有效 Z 沿：统计上一转样本数/缺口，并解除背压暂停的 Z 对齐恢复。 */
+    if (vendor_adc_acquisition_active != 0U) {
+        vendor_adc_update_rev_count(total, completed);
+        vendor_adc_z_resume_pending = 0U;
+    }
 
     /* 每转都重新计算转速，但上报仍遵循原有的 USB 周期（speed_update_ms）。 */
     if ((uint32_t)(now - vendor_adc_z_last_report_tick) >=

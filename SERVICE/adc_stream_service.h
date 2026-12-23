@@ -43,6 +43,8 @@ typedef struct {
     uint32_t adc_pause_count;
     uint32_t adc_resume_count;
     uint32_t adc_queue_peak;
+    uint32_t session_id;     /* SID 命令，仅对下一次采集生效 */
+    uint32_t adler32;        /* 成功提交给 USB 的字节，初值 1 */
 } adc_stream_service_stats_t;
 
 /**
@@ -64,6 +66,12 @@ typedef platform_status_t (*adc_stream_service_tx_handler_t)(const uint8_t *data
  * @return PLATFORM_OK 表示 USB、字节流、ADC 采样流全部初始化成功。
  */
 platform_status_t adc_stream_service_init(void);
+
+/* 仅启用 SID 时回调。开始时记录基准，结束时等待 CDC 和调试口排空。 */
+enum { ADC_REPORT_END = 0, ADC_REPORT_START = 1, ADC_REPORT_REPLAY = 2 };
+typedef platform_status_t (*adc_capture_report_t)(uint8_t action,
+                                                  const adc_stream_service_stats_t *stats);
+void adc_stream_service_set_report_handler(adc_capture_report_t report);
 
 /**
  * @brief service 层轮询入口。
@@ -133,5 +141,19 @@ void adc_stream_service_feed_rx(const uint8_t *data, uint32_t length);
  * @param handler 发送钩子；传 0 恢复默认的直写 USB 字节流。
  */
 void adc_stream_service_set_tx_handler(adc_stream_service_tx_handler_t handler);
+
+/**
+ * [NEW] 解析 USART1 文本行中的每转采样点数命令："PPR 2000" / "PPR 4000"。
+ *
+ * 仅未采集状态生效；上电默认 4000。结果通过 D/RPM 行的 ppr= 字段确认。
+ *
+ * @param line 以 '\0' 结尾的文本行（不含 CR/LF）。
+ */
+void adc_stream_service_handle_uart_line(const char *line);
+
+/**
+ * [NEW] 获取当前每转采样点数（4000 或 2000）。
+ */
+uint16_t adc_stream_service_get_points_per_rev(void);
 
 #endif

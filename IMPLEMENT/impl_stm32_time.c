@@ -47,13 +47,10 @@ void platform_time_init(void)
     TIM_ClearFlag(TIM6, TIM_FLAG_Update);
     TIM_ITConfig(TIM6, TIM_IT_Update, ENABLE);
 
-    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_1);
+    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
     nvic.NVIC_IRQChannel = TIM6_DAC_IRQn;
-    /*
-     * Group_1 只有 1 位抢占优先级（0/1）：ADC 用 0，USB 用 1；
-     * 1 ms 时基与 USB 同为抢占 1，低于 ADC，足够保持采样优先。
-     */
-    nvic.NVIC_IRQChannelPreemptionPriority = 1U;
+    /* 1 ms 时基与 USB 同为抢占 2，低于 Z 和 ADC DMA。 */
+    nvic.NVIC_IRQChannelPreemptionPriority = 2U;
     nvic.NVIC_IRQChannelSubPriority = 0U;
     nvic.NVIC_IRQChannelCmd = ENABLE;
     NVIC_Init(&nvic);

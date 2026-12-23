@@ -67,5 +67,7 @@ void vendor_usb_cdc_handle_rx_packet(const uint8_t *data, uint32_t length);
  * @return 还能写入的字节数。
  */
 uint32_t vendor_usb_cdc_get_tx_free(void);
+uint32_t vendor_usb_cdc_tx_completed(void);
+uint8_t vendor_usb_cdc_tx_idle(void);
 
 #endif

@@ -72,7 +72,8 @@ typedef enum {
 typedef enum {
     DTU_UPLOAD_SOURCE_NONE = 0,
     DTU_UPLOAD_SOURCE_LOCATION,
-    DTU_UPLOAD_SOURCE_TELEMETRY
+    DTU_UPLOAD_SOURCE_TELEMETRY,
+    DTU_UPLOAD_SOURCE_LUX
 } dtu_upload_source_t;
 
 /**
@@ -111,8 +112,9 @@ typedef struct {
     uint32_t next_msg_id;
     uint8_t upload_source;      /**< dtu_upload_source_t：本次/上次占用通道的来源 */
 
-    /* PC 经 TELEMETRY 帧（0x32）提交的状态 JSON，等待排队发送。 */
+    /* PC 经 TELEMETRY 帧（0x32）提交的状态 JSON 或 MCU 自动光照 JSON。 */
     uint8_t telemetry_pending;
+    uint8_t telemetry_is_lux;
     uint32_t telemetry_len;
     uint8_t telemetry_buf[DTU_SERVICE_TELEMETRY_MAX];
 
@@ -120,6 +122,7 @@ typedef struct {
     uint8_t ack_status;
     uint32_t ack_msg_id;
     uint8_t ack_crc_ok;
+    uint8_t ack_source;
 
     uint8_t upload_buf[DTU_SERVICE_UPLOAD_BUF_SIZE];
 } dtu_service_t;
@@ -872,7 +875,8 @@ static uint8_t dtu_service_send_upload(void)
         return 0U;
     }
 
-    if (dtu_service.upload_source == DTU_UPLOAD_SOURCE_TELEMETRY) {
+    if ((dtu_service.upload_source == DTU_UPLOAD_SOURCE_TELEMETRY) ||
+        (dtu_service.upload_source == DTU_UPLOAD_SOURCE_LUX)) {
         payload_len = dtu_service.telemetry_len;
         if (payload_len > (DTU_SERVICE_UPLOAD_BUF_SIZE -
                             DTU_SERVICE_YB4G_HEADER_SIZE)) {
@@ -979,6 +983,7 @@ static void dtu_service_finish_upload(uint8_t server_status, uint8_t crc_ok,
     dtu_service.ack_status = dtu_service.status.upload_status;
     dtu_service.ack_msg_id = dtu_service.status.upload_msg_id;
     dtu_service.ack_crc_ok = crc_ok;
+    dtu_service.ack_source = dtu_service.upload_source;
 
     if (dtu_service.status.upload_state == DTU_UPLOAD_OK) {
         dtu_service.upload_reuse_msg_id = 0U;
@@ -1105,19 +1110,22 @@ static void dtu_service_state_machine(void)
 
     /* 2. 有定位结果（或遥测重试）优先上传；重试等待期间仍允许快速状态查询。 */
     if ((dtu_service.upload_requested != 0U) &&
-        ((dtu_service.upload_source == DTU_UPLOAD_SOURCE_TELEMETRY) ||
+        (((dtu_service.upload_source == DTU_UPLOAD_SOURCE_TELEMETRY) ||
+          (dtu_service.upload_source == DTU_UPLOAD_SOURCE_LUX)) ||
          (dtu_service.status.loc.valid != 0U)) &&
         ((int32_t)(now - dtu_service.upload_retry_at) >= 0)) {
         (void)dtu_service_send_upload();
         return;
     }
 
-    /* 2b. PC 提交的仪器状态 JSON：通道空闲时立即发送，不必等待定位。 */
+    /* 2b. PC 提交的仪器状态 JSON 或 MCU 自动光照 JSON：通道空闲时立即发送。 */
     if ((dtu_service.telemetry_pending != 0U) &&
         (dtu_service.upload_pending == 0U) &&
         (dtu_service.upload_requested == 0U)) {
         dtu_service.telemetry_pending = 0U;
-        dtu_service.upload_source = DTU_UPLOAD_SOURCE_TELEMETRY;
+        dtu_service.upload_source = (dtu_service.telemetry_is_lux != 0U) ?
+                                    DTU_UPLOAD_SOURCE_LUX :
+                                    DTU_UPLOAD_SOURCE_TELEMETRY;
         dtu_service.upload_requested = 1U;
         dtu_service.upload_retries = 0U;
         dtu_service.upload_retry_at = now;
@@ -1151,7 +1159,9 @@ static void dtu_service_state_machine(void)
      * 没有有效定位（PC 请求上传但先要定位）时继续走下面的定位流程。
      */
     if ((dtu_service.upload_requested != 0U) &&
-        (dtu_service.status.loc.valid != 0U) &&
+        ((dtu_service.upload_source == DTU_UPLOAD_SOURCE_TELEMETRY) ||
+         (dtu_service.upload_source == DTU_UPLOAD_SOURCE_LUX) ||
+         (dtu_service.status.loc.valid != 0U)) &&
         (dtu_service.loc_stage == DTU_LOC_STAGE_NONE)) {
         return;
     }
@@ -1293,7 +1303,8 @@ const dtu_service_status_t *dtu_service_get_status(void)
  * 互斥排队。通道已被占用（遥测或定位上传进行中）或长度非法时返回 0，
  * 调用方（link_service）据此回 TELEMETRY_ACK(busy)。
  */
-uint8_t dtu_service_submit_telemetry(const uint8_t *json, uint32_t length)
+static uint8_t dtu_service_submit_json(const uint8_t *json, uint32_t length,
+                                       uint8_t is_lux)
 {
     if ((json == 0) || (length == 0U) ||
         (length > DTU_SERVICE_TELEMETRY_MAX)) {
@@ -1308,8 +1319,19 @@ uint8_t dtu_service_submit_telemetry(const uint8_t *json, uint32_t length)
 
     memcpy(dtu_service.telemetry_buf, json, length);
     dtu_service.telemetry_len = length;
+    dtu_service.telemetry_is_lux = (is_lux != 0U) ? 1U : 0U;
     dtu_service.telemetry_pending = 1U;
     return 1U;
+}
+
+uint8_t dtu_service_submit_telemetry(const uint8_t *json, uint32_t length)
+{
+    return dtu_service_submit_json(json, length, 0U);
+}
+
+uint8_t dtu_service_submit_lux(const uint8_t *json, uint32_t length)
+{
+    return dtu_service_submit_json(json, length, 1U);
 }
 
 /**
@@ -1317,7 +1339,8 @@ uint8_t dtu_service_submit_telemetry(const uint8_t *json, uint32_t length)
  */
 uint8_t dtu_service_take_server_ack(uint8_t *status,
                                     uint32_t *msg_id,
-                                    uint8_t *crc_ok)
+                                    uint8_t *crc_ok,
+                                    uint8_t *source)
 {
     if (dtu_service.ack_event == 0U) {
         return 0U;
@@ -1331,6 +1354,9 @@ uint8_t dtu_service_take_server_ack(uint8_t *status,
     }
     if (crc_ok != 0) {
         *crc_ok = dtu_service.ack_crc_ok;
+    }
+    if (source != 0) {
+        *source = dtu_service.ack_source;
     }
 
     dtu_service.ack_event = 0U;

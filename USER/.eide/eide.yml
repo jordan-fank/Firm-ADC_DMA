@@ -42,6 +42,8 @@ virtualFolder:
         - path: ../SERVICE/dtu_stream.h
         - path: ../SERVICE/dtu_service.c
         - path: ../SERVICE/dtu_service.h
+        - path: ../SERVICE/light_service.c
+        - path: ../SERVICE/light_service.h
       folders: []
     - name: PLATFORM
       files:
@@ -54,6 +56,8 @@ virtualFolder:
         - path: ../PLATFORM/platform_stepper.h
         - path: ../PLATFORM/platform_dtu_uart.h
         - path: ../PLATFORM/platform_time.h
+        - path: ../PLATFORM/platform_light_sensor.h
+        - path: ../PLATFORM/platform_buzzer.h
       folders: []
     - name: IMPLEMENT
       files:
@@ -64,6 +68,10 @@ virtualFolder:
         - path: ../IMPLEMENT/impl_stm32_dtu_uart.h
         - path: ../IMPLEMENT/impl_stm32_time.c
         - path: ../IMPLEMENT/impl_stm32_time.h
+        - path: ../IMPLEMENT/impl_stm32_bh1750.c
+        - path: ../IMPLEMENT/impl_stm32_bh1750.h
+        - path: ../IMPLEMENT/impl_stm32_buzzer.c
+        - path: ../IMPLEMENT/impl_stm32_buzzer.h
         - path: ../IMPLEMENT/impl_stm32_encoder_adc.c
         - path: ../IMPLEMENT/impl_stm32_encoder_adc.h
         - path: ../IMPLEMENT/impl_stm32_stepper.c
@@ -81,6 +89,10 @@ virtualFolder:
         - path: ../VENDOR/vendor_stm32_dtu_uart.h
         - path: ../VENDOR/vendor_stm32_stepper.c
         - path: ../VENDOR/vendor_stm32_stepper.h
+        - path: ../VENDOR/vendor_stm32_bh1750.c
+        - path: ../VENDOR/vendor_stm32_bh1750.h
+        - path: ../VENDOR/vendor_stm32_buzzer.c
+        - path: ../VENDOR/vendor_stm32_buzzer.h
         - path: ../VENDOR/vendor_usb_cdc.c
         - path: ../VENDOR/vendor_usb_cdc.h
       folders: []
@@ -103,6 +115,7 @@ virtualFolder:
         - path: ../FWLIB/src/stm32f4xx_adc.c
         - path: ../FWLIB/src/stm32f4xx_dma.c
         - path: ../FWLIB/src/stm32f4xx_sdio.c
+        - path: ../FWLIB/src/stm32f4xx_i2c.c
       folders: []
     - name: USB_BOARD
       files:
